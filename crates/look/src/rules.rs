@@ -363,7 +363,8 @@ fn only_paint_knows_colors_and_only_look_draws() {
             }
         }
         // Each exception to a lint is listed here, so adding one is a visible decision.
-        assert!(!text.contains("allow(") && !text.contains("expect("), "{file} switches a check off");
+        let reviewed = usize::from(file.ends_with("rextop/src/command.rs"));
+        assert_eq!(text.matches("allow(").count() + text.matches("expect(").count(), reviewed, "{file} switches a check off");
     }
     let manifest = include_str!("../../rextop/Cargo.toml");
     let needs: Vec<&str> = manifest
@@ -372,9 +373,11 @@ fn only_paint_knows_colors_and_only_look_draws() {
         .expect("list")
         .lines()
         .take_while(|line| !line.starts_with("[lints"))
+        .filter(|line| !line.starts_with('['))
         .filter(|line| line.contains('='))
         .collect();
-    assert_eq!(needs, ["look = { path = \"../look\" }"], "a new dependency of rextop has to be added here too");
+    let names: Vec<&str> = needs.iter().filter_map(|line| line.split(" =").next()).collect();
+    assert_eq!(names, ["jiff", "look", "serde_json", "sysinfo", "netstat2", "libproc"], "a new dependency of rextop has to be added here too");
 }
 
 /// Everything above looks at meanings. This looks at the cells the terminal gets.

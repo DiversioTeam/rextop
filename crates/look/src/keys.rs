@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::facts::{Facts, Health, Id, Item, Verdict};
-use crate::words::{Fact, Name};
+use crate::words::Fact;
 
 /// Every key there is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,8 +59,8 @@ pub enum Ask {
     Start(Agent, Scope),
     /// Copy the brief.
     CopyBrief(Scope),
-    /// Show this Rex tab.
-    GoToTab(Name),
+    /// Show the Rex tab of this item.
+    GoToTab(Id),
     /// Show the next machine.
     NextMachine,
     /// Leave.
@@ -314,8 +314,8 @@ impl View {
             (_, Key::Down) => self.scroll += 1,
             (Page::List | Page::Detail, Key::Space) => self.mark(facts),
             (Page::List | Page::Detail, Key::Char('c')) => self.ask_for_clean_up(facts),
-            (Page::Detail, Key::Char('g')) => match self.current(facts).and_then(Row::item).and_then(|item| item.tab.clone()) {
-                Some(tab) => return Some(Ask::GoToTab(tab)),
+            (Page::Detail, Key::Char('g')) => match self.current(facts).and_then(Row::item).filter(|item| item.tab.is_some()) {
+                Some(item) => return Some(Ask::GoToTab(item.id)),
                 None => self.say(crate::words!(Fact, "This one has no tab")),
             },
             (Page::CleanUp(scope), Key::Char(c)) => {

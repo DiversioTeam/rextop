@@ -7,7 +7,16 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+jiff = "0.2"
 look = { path = "../look" }
+serde_json = "1"
+sysinfo = { version = "0.40", default-features = false, features = ["system"] }
+
+[target.'cfg(not(target_os = "freebsd"))'.dependencies]
+netstat2 = "0.11"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libproc = "0.15"
 
 [lints]
 workspace = true

@@ -112,6 +112,48 @@ impl Item {
         Self { id, name, mb, why, what, case, tab: None, parts }
     }
 
+    /// Its ID.
+    #[must_use]
+    pub const fn id(&self) -> Id {
+        self.id
+    }
+
+    /// The items inside a group.
+    #[must_use]
+    pub fn parts(&self) -> &[Self] {
+        &self.parts
+    }
+
+    /// The row as plain text, for a brief.
+    #[must_use]
+    pub fn outline_row(&self) -> String {
+        format!("{} | {} MB | {} | {}", self.name.as_str(), self.mb, self.why.as_str(), self.what.as_str())
+    }
+
+    /// Its size.
+    #[must_use]
+    pub const fn size_mb(&self) -> u64 {
+        self.mb
+    }
+
+    /// What the evidence says.
+    #[must_use]
+    pub const fn verdict(&self) -> Verdict {
+        self.case.verdict
+    }
+
+    /// The evidence says it is in use.
+    #[must_use]
+    pub fn is_in_use(&self) -> bool {
+        self.case.verdict == Verdict::InUse
+    }
+
+    /// The evidence says it is over.
+    #[must_use]
+    pub fn is_likely_finished(&self) -> bool {
+        self.case.verdict == Verdict::LikelyFinished
+    }
+
     /// The Rex tab it belongs to.
     #[must_use]
     pub fn in_tab(mut self, tab: Name) -> Self {
@@ -192,6 +234,18 @@ pub struct Facts {
 }
 
 impl Facts {
+    /// The names and sizes of everything that isn't a group, to compare with later.
+    pub fn named_sizes(&self) -> impl Iterator<Item = (String, u64)> {
+        let single = |item: &Item| if item.parts.is_empty() { vec![item.clone()] } else { item.parts.clone() };
+        self.items.iter().flat_map(single).map(|item| (item.name.as_str().to_owned(), item.mb))
+    }
+
+    /// The items, in the order they are shown.
+    #[must_use]
+    pub fn items(&self) -> &[Item] {
+        &self.items
+    }
+
     /// Groups by evidence, then size. The app has no say in the order.
     #[must_use]
     pub fn new(machine: Machine, mut items: Vec<Item>, history: History) -> Self {

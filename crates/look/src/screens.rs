@@ -328,7 +328,7 @@ fn list(view: &mut View, facts: &Facts, width: usize, height: usize) -> Vec<Line
     if let Some(mut body) = empty_list(facts, width) {
         body.resize_with(room, Line::default);
         out.extend(body);
-        out.extend([Line::default(), status(view, facts, None, width), hints(&LIST_KEYS[3..], width)]);
+        out.extend([Line::default(), status(view, facts, None, width), hints(&list_keys(facts)[3..], width)]);
         return out;
     }
     let rows = view.rows(facts);
@@ -379,8 +379,12 @@ fn list(view: &mut View, facts: &Facts, width: usize, height: usize) -> Vec<Line
         body = body.into_iter().zip(side).map(|(left, right)| left.pad(LIST).add(Tone::Plain, "    ").join(right)).collect();
     }
     out.extend(body);
-    out.extend([more(places.len().saturating_sub(view.top + room)), status(view, facts, item, width), hints(&LIST_KEYS, width)]);
+    out.extend([more(places.len().saturating_sub(view.top + room)), status(view, facts, item, width), hints(&list_keys(facts), width)]);
     out
+}
+
+fn list_keys(facts: &Facts) -> Vec<Hint> {
+    LIST_KEYS.into_iter().filter(|(key, _)| *key != "tab" || !facts.machine.others.is_empty()).collect()
 }
 
 fn more(hidden: usize) -> Line {

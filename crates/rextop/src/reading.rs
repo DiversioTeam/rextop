@@ -1,0 +1,104 @@
+//! What a machine says about itself, before anyone has an opinion about it.
+
+use std::collections::BTreeMap;
+
+use look::Memory;
+
+/// Thousandths of a GB, the unit of the screens. A GB is 1024³ bytes here, as machines are sold.
+#[must_use]
+pub const fn units(kb: u64) -> u64 {
+    (kb * 1000 + 524_288) / 1_048_576
+}
+
+/// One program.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Process {
+    /// Its number.
+    pub pid: u32,
+    /// Who started it, or who adopted it since.
+    pub parent: u32,
+    /// When it started, in seconds since 1970. Numbers are used again, so a process is a number and a start.
+    pub started: u64,
+    /// The file name of the program.
+    pub name: String,
+    /// The full command.
+    pub command: String,
+    /// The folder it works in.
+    pub folder: String,
+    /// The memory that would come back without it.
+    pub kb: u64,
+    /// Percent of one core.
+    pub cpu: f32,
+    /// The Rex terminal it was started from, even when it has left it.
+    pub tab: Option<String>,
+    /// Ports it listens on.
+    pub ports: Vec<u16>,
+    /// Someone is connected to one of its ports.
+    pub connected: bool,
+}
+
+/// What an agent in a tab says.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Agent {
+    /// Which one, as Rex names it.
+    pub app: String,
+    /// `idle`, `working`, `done`, `blocked` or `error`.
+    pub state: String,
+    /// Since when, in seconds since 1970. Never before Rex itself started.
+    pub since: i64,
+    /// The words that bring it back.
+    pub resume: Vec<String>,
+    /// The folder to do that in.
+    pub folder: String,
+}
+
+/// One terminal in Rex.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Tab {
+    /// Its session.
+    pub session: String,
+    /// Its window.
+    pub window: String,
+    /// What it is called.
+    pub label: String,
+    /// The agent in it.
+    pub agent: Option<Agent>,
+}
+
+/// Files or folders in a temporary folder that is kept in memory, with alike names together.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Temp {
+    /// The name they share.
+    pub name: String,
+    /// Where the first one is.
+    pub path: String,
+    /// How many there are.
+    pub count: u64,
+    /// Their size.
+    pub kb: u64,
+    /// The last change, in seconds since 1970.
+    pub changed: i64,
+    /// A program has one open or works in it.
+    pub open: bool,
+}
+
+/// Everything about one moment on one machine.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Reading {
+    /// Now, in seconds since 1970.
+    pub now: i64,
+    /// The machine.
+    pub name: String,
+    /// Its memory.
+    pub memory: Memory,
+    /// Size and use of the space on disk that stands in for memory, in KB.
+    pub swap_kb: (u64, u64),
+    /// The owner's programs.
+    pub processes: Vec<Process>,
+    /// When Rex's server started. It knows nothing from before that.
+    pub rex_started: i64,
+    /// Rex's open terminals, by ID. `None` when Rex didn't answer: then nothing may be called closed.
+    pub tabs: Option<BTreeMap<String, Tab>>,
+    /// Only what is held in memory.
+    pub temp: Vec<Temp>,
+}

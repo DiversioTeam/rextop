@@ -20,7 +20,7 @@ mod words;
 pub use facts::{Case, Facts, History, Id, Item, Machine, Memory, Verdict};
 pub use keys::{Agent, Ask, Key, Scope, View};
 pub use paint::Picture;
-pub use run::run;
+pub use run::{Reply, print, run};
 pub use words::{Fact, JARGON, Name, Why, check};
 
 #[cfg(test)]

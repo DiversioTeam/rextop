@@ -5,6 +5,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crossterm::clipboard::CopyToClipboard;
 use ratatui::Terminal;
 use ratatui::backend::Backend;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
@@ -21,12 +22,29 @@ use crate::words::Fact;
 /// Rows are sorted again after this long without a key.
 const SETTLE: Duration = Duration::from_secs(120);
 
+/// What the app says back.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reply {
+    /// One line for the owner.
+    pub note: Fact,
+    /// Text for the clipboard of the device the owner is typing on.
+    pub copy: Option<String>,
+}
+
+/// Prints text, for use without the screens.
+///
+/// # Errors
+/// When nobody reads it.
+pub fn print(text: &str) -> io::Result<()> {
+    io::stdout().write_all(format!("{text}\n").as_bytes())
+}
+
 /// Everything that can wake the screen.
 pub(crate) enum News {
     Key(Key),
     Resized,
     Facts(Box<Facts>),
-    Answer(Fact),
+    Answer(Reply),
     Failed(io::Error),
 }
 
@@ -138,8 +156,11 @@ where
                         dirty = true;
                     }
                 }
-                News::Answer(note) => {
-                    view.say(note);
+                News::Answer(reply) => {
+                    if let Some(text) = reply.copy {
+                        execute!(io::stdout(), CopyToClipboard::to_clipboard_from(text))?;
+                    }
+                    view.say(reply.note);
                     dirty = true;
                 }
                 News::Failed(error) => return Err(error),
@@ -155,7 +176,7 @@ where
 ///
 /// # Errors
 /// When the terminal can't be read or drawn.
-pub fn run(pause: Duration, mut collect: impl FnMut() -> Facts + Send + 'static, mut answer: impl FnMut(Ask) -> Fact + Send + 'static) -> io::Result<()> {
+pub fn run(pause: Duration, mut collect: impl FnMut() -> Facts + Send + 'static, mut answer: impl FnMut(Ask) -> Reply + Send + 'static) -> io::Result<()> {
     let theme = theme(std::env::var_os("NO_COLOR").as_deref());
     let mut terminal = ratatui::try_init().inspect_err(|_| ratatui::restore())?;
     let (send, news) = channel();
