@@ -1,0 +1,50 @@
+
+  atlas  History
+
+  Free memory  last 36 hours
+
+   45 ▇▇▇▇▇▇▇▇▇▇▇▇▆▆▆▆▆▆▅▅▅▄▄▄▄▄▄▅▅▅▃▃▃▃▃▃▃▃▃▂▂▂▂▂▂▂▂▂▁▁▁▁▁▁
+   30 ████████████████████████████████████████████████████████████
+   15 ████████████████████████████████████████████████████████████
+      36h ago                                                  now
+
+  Grew most today
+    Screenshots           +4.6 GB  ━━━━━━━━━━
+    Chrome                +3.1 GB  ━━━━━━╸
+    Agent scratch files   +2.2 GB  ━━━━━
+    Reviewer              +1.4 GB  ━━━
+
+  Keeps coming back
+    Screenshots          every test run
+    Browser drivers      10 left behind
+    api-tests            never cleaned up
+
+
+
+  esc back
+
+=== colors ===
+
+  ddddd  .......
+
+  .... ......  dddd dd ddddd
+
+   dd BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB
+   dd BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB
+   dd BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB
+      ddd ddd                                                  ddd
+
+  .... .... .....
+    ...........           AAAA AA  AAAAAAAAAA
+    ......                AAAA AA  AAAAAAA
+    ..... ....... .....   AAAA AA  AAAAA
+    ........              AAAA AA  AAA
+
+  ..... ...... ....
+    ...........          ddddd dddd ddd
+    ....... .......      dd dddd dddddd
+    .........            ddddd ddddddd dd
+
+
+
+  ... dddd

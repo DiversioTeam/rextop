@@ -1,0 +1,15 @@
+[package]
+name = "look"
+description = "The design language. The only crate that may draw."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+ratatui = "0.30.2"
+terminal-colorsaurus = "1"
+unicode-width = "0.2.3"
+
+[lints]
+workspace = true

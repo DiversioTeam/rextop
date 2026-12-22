@@ -1,0 +1,92 @@
+
+  atlas  ● 30 GB free of 62.5                                                                                                                         studio ●
+
+  ████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████
+
+  Swap is full, no pressure   ·   Reviewer is using 444% CPU
+
+  Likely finished                 4.6 GB                                              10 browser drivers                                    700 MB
+    Old screenshots               3.9 GB  ━━━━        untouched for 12h               Programs that steer a test browser, 70 MB each
+▌ ✓ 10 browser drivers            700 MB  ━           app gone, agent working
+                                                                                      Why it may be finished
+  Can't tell                     13.1 GB                                                ✓ The app they tested is gone
+    Chrome                        9.2 GB  ━━━━━━━━━━  10 pages, largest 2.4 GB          ✓ They have been running for 2 to 21 hours
+    Temp files ▸                  1.9 GB  ━━          last use unknown
+    6 quiet agents ▸              1.7 GB  ━━          quiet for 9h to 35h             Why you may need it
+    3 test servers ▸              252 MB  ╸           nobody connected now              ! Platform core, which started them, is still working
+
+  In use                         13.5 GB                                              You lose     Any test page they still hold open
+    8 agents ▸                    6.2 GB  ━━━━━━╸     6 working, 1 needs you          Get it back  Platform core can run its test again
+    Agent scratch files           2.7 GB  ━━━         open now
+    New screenshots               2.3 GB  ━━╸         changed today
+    Dev services                  2.2 GB  ━━╸         running                         Free memory  last 36 hours
+    Database 15999                149 MB  ╸           used today
+                                                                                       45 ▇▇▇▇▇▇▇▇▇▇▇▇▆▆▆▆▆▆▅▅▅▄▄▄▄▄▄▅▅▅▃▃▃▃▃▃▃▃▃▂▂▂▂▂▂▂▂▂▁▁▁▁▁▁
+                                                                                       30 ████████████████████████████████████████████████████████████
+                                                                                       15 ████████████████████████████████████████████████████████████
+                                                                                          36h ago                                                  now
+
+                                                                                      Grew most today
+                                                                                        Screenshots           +4.6 GB  ━━━━━━━━━━
+                                                                                        Chrome                +3.1 GB  ━━━━━━╸
+                                                                                        Agent scratch files   +2.2 GB  ━━━━━
+                                                                                        Reviewer              +1.4 GB  ━━━
+
+                                                                                      Keeps coming back
+                                                                                        Screenshots          every test run
+                                                                                        Browser drivers      10 left behind
+                                                                                        api-tests            never cleaned up
+
+
+
+
+
+  ✓ 1 marked, 700 MB
+  space mark   enter open   c clean up   h history   tab machine   q quit
+
+=== colors ===
+
+  .....  G GG GG GGGG dd dddd                                                                                                                         dddddd G
+
+  GGGGGGGGGGGAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBfffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+
+  dddd dd ddddd dd dddddddd   d   dddddddd dd ddddd dddd ddd
+
+  GGGGGG GGGGGGGG                 GGG GG                                              .. ....... .......                                    GGG GG
+    ... ...........               ... ..  GGGG        ddddddddd ddd ddd               dddddddd dddd ddddd d dddd dddddddd dd dd dddd
+G G .. ....... .......            ... ..  G           ddd ddddd ddddd ddddddd
+                                                                                      GGG GG GGG GG GGGGGGGG
+  AAAAA AAAA                     AAAA AA                                                G ... ... .... ...... .. ....
+    ......                        ... ..  AAAAAAAAAA  dd dddddd ddddddd ddd dd          G .... .... .... ....... ... . .. .. .....
+    .... ..... d                  ... ..  AA          dddd ddd ddddddd
+    . ..... ...... d              ... ..  AA          ddddd ddd dd dd ddd             AAA AAA AAA AAAA AA
+    . .... ....... d              ... ..  A           dddddd ddddddddd ddd              A ........ ..... ..... ....... ..... .. ..... .......
+
+  BB BBB                         BBBB BB                                              ddd dddd     ... .... .... .... ..... .... ....
+    . ...... d                    ... ..  BBBBBBB     d dddddddd d ddddd ddd          ddd dd dddd  ........ .... ... ... ... .... .....
+    ..... ....... .....           ... ..  BBB         dddd ddd
+    ... ...........               ... ..  BBB         ddddddd ddddd
+    ... ........                  ... ..  BBB         ddddddd                         .... ......  dddd dd ddddd
+    ........ .....                ... ..  B           dddd ddddd
+                                                                                       dd BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB
+                                                                                       dd BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB
+                                                                                       dd BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB
+                                                                                          ddd ddd                                                  ddd
+
+                                                                                      .... .... .....
+                                                                                        ...........           AAAA AA  AAAAAAAAAA
+                                                                                        ......                AAAA AA  AAAAAAA
+                                                                                        ..... ....... .....   AAAA AA  AAAAA
+                                                                                        ........              AAAA AA  AAA
+
+                                                                                      ..... ...... ....
+                                                                                        ...........          ddddd dddd ddd
+                                                                                        ....... .......      dd dddd dddddd
+                                                                                        .........            ddddd ddddddd dd
+
+
+
+
+
+  G G GGGGGGG GGG GG
+  ..... dddd   ..... dddd   . ddddd dd   . ddddddd   ... ddddddd   . dddd

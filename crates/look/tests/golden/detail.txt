@@ -1,0 +1,50 @@
+
+  atlas  Likely finished
+
+  10 browser drivers                                    700 MB
+  Programs that steer a test browser, 70 MB each
+
+  Why it may be finished
+    ✓ The app they tested is gone
+    ✓ They have been running for 2 to 21 hours
+
+  Why you may need it
+    ! Platform core, which started them, is still working
+
+  You lose     Any test page they still hold open
+  Get it back  Platform core can run its test again
+
+
+
+
+
+
+
+
+  esc back   space mark   g go to tab   c clean up
+
+=== colors ===
+
+  ddddd  GGGGGG GGGGGGGG
+
+  .. ....... .......                                    GGG GG
+  dddddddd dddd ddddd d dddd dddddddd dd dd dddd
+
+  GGG GG GGG GG GGGGGGGG
+    G ... ... .... ...... .. ....
+    G .... .... .... ....... ... . .. .. .....
+
+  AAA AAA AAA AAAA AA
+    A ........ ..... ..... ....... ..... .. ..... .......
+
+  ddd dddd     ... .... .... .... ..... .... ....
+  ddd dd dddd  ........ .... ... ... ... .... .....
+
+
+
+
+
+
+
+
+  ... dddd   ..... dddd   . dd dd ddd   . ddddd dd

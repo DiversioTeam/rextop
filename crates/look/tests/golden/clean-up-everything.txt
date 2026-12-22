@@ -1,0 +1,50 @@
+
+  atlas  Clean up
+
+  Nothing is marked, so the agent will look at the whole machine and
+  suggest what could go.
+
+  It checks everything again and asks you before changing anything.
+
+  1  Claude
+  2  Codex
+  3  Antigravity
+  b  Copy the brief
+
+
+
+
+
+
+
+
+
+
+
+  esc back
+
+=== colors ===
+
+  ddddd  GGGGG GG
+
+  ....... .. ....... .. ... ..... .... .... .. ... ..... ....... ...
+  ....... .... ..... ...
+
+  dd dddddd dddddddddd ddddd ddd dddd ddd dddddd dddddddd ddddddddd
+
+  B  ......
+  B  .....
+  B  ...........
+  B  .... ... .....
+
+
+
+
+
+
+
+
+
+
+
+  ... dddd

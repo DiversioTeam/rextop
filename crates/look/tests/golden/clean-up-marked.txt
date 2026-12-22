@@ -1,0 +1,50 @@
+
+  atlas  Clean up
+
+  ✓ Old screenshots                 3.9 GB
+  ✓ 10 browser drivers              700 MB
+    Up to                           4.6 GB
+
+  It checks everything again and asks you before changing anything.
+
+  1  Claude
+  2  Codex
+  3  Antigravity
+  b  Copy the brief
+
+
+
+
+
+
+
+
+
+
+  esc back
+
+=== colors ===
+
+  ddddd  GGGGG GG
+
+  G ... ...........                 ... ..
+  G .. ....... .......              ... ..
+    dd dd                           GGG GG
+
+  dd dddddd dddddddddd ddddd ddd dddd ddd dddddd dddddddd ddddddddd
+
+  B  ......
+  B  .....
+  B  ...........
+  B  .... ... .....
+
+
+
+
+
+
+
+
+
+
+  ... dddd

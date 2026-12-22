@@ -1,0 +1,50 @@
+
+  atlas  ● 30 GB free of 62.5                                         studio ●
+
+  ████████████████████████████████████████████████████████████████████████████
+
+  Swap is full, no pressure   ·   Reviewer is using 444% CPU
+
+  Likely finished                 4.6 GB
+▌   Old screenshots               3.9 GB  ━━━━        untouched for 12h
+    10 browser drivers            700 MB  ━           app gone, agent working
+
+  Can't tell                     13.1 GB
+    Chrome                        9.2 GB  ━━━━━━━━━━  10 pages, largest 2.4 GB
+    Temp files ▸                  1.9 GB  ━━          last use unknown
+    6 quiet agents ▸              1.7 GB  ━━          quiet for 9h to 35h
+    3 test servers ▸              252 MB  ╸           nobody connected now
+
+  In use  ▸                      13.5 GB
+
+
+
+
+
+  space mark   enter open   c clean up   h history   tab machine   q quit
+
+=== colors ===
+
+  .....  G GG GG GGGG dd dddd                                         dddddd G
+
+  GGGGGGAAAAAAAAAAAAAAAABBBBBBBBBBBBBBBBBBffffffffffffffffffffffffffffffffffff
+
+  dddd dd ddddd dd dddddddd   d   dddddddd dd ddddd dddd ddd
+
+  GGGGGG GGGGGGGG                 GGG GG
+G   ... ...........               ... ..  GGGG        ddddddddd ddd ddd
+    .. ....... .......            ... ..  G           ddd ddddd ddddd ddddddd
+
+  AAAAA AAAA                     AAAA AA
+    ......                        ... ..  AAAAAAAAAA  dd dddddd ddddddd ddd dd
+    .... ..... d                  ... ..  AA          dddd ddd ddddddd
+    . ..... ...... d              ... ..  AA          ddddd ddd dd dd ddd
+    . .... ....... d              ... ..  A           dddddd ddddddddd ddd
+
+  BB BBB  d                      BBBB BB
+
+
+
+
+
+  ..... dddd   ..... dddd   . ddddd dd   . ddddddd   ... ddddddd   . dddd
