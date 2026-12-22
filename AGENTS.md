@@ -11,7 +11,8 @@ and `brief` writes what an agent gets. Only `command.rs` starts programs.
 
 Rules:
 
-- Run `./check` before every commit.
+- Run `local-ci run` before every push. There are no GitHub Actions. Windows and FreeBSD are
+  only compiled, not run.
 - Never loosen a rule in `look`, raise a text limit or run `REXTOP_APPROVE_LOOK=1`
   to get a test to pass. Change the text or the data, or ask the owner.
 - rextop never stops, closes or deletes anything. An agent does, after the owner's yes.
@@ -20,6 +21,7 @@ Rules:
 - `scripts/record-demo` makes the recording in the README again after the look changed.
 - This repository is public. Sample data is invented: no real names, paths or hosts.
 
-Releasing, only when the owner asks: set the version in `Cargo.toml`, merge, and push the
-tag `vX.Y.Z`. That builds a draft release. Publish it, then put the output of
-`scripts/formula X.Y.Z` into `Formula/rextop.rb` of `DiversioTeam/homebrew-tap`.
+Releasing, only when the owner asks: set the version in `Cargo.toml` and merge. On a Mac,
+`scripts/release` builds a draft release from the newest main. Try its files, publish it,
+then put the output of `scripts/formula X.Y.Z` into `Formula/rextop.rb` of
+`DiversioTeam/homebrew-tap`.

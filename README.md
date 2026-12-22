@@ -74,7 +74,7 @@ common on Linux.
 
 ## Changing it
 
-Run `./check` before a commit. The look has [rules, and code that enforces
+Run `local-ci run` before a push (`brew install diversioteam/tap/local-ci`). The look has [rules, and code that enforces
 them](DESIGN.md).
 
 [MIT](LICENSE)
