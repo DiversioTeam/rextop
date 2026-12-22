@@ -80,12 +80,13 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
 }
 
 fn hints(keys: &[Hint], width: usize) -> Line {
-    let mut line = Line::default().add(Tone::Plain, "  ");
+    let mut line = Line::default();
     for (key, does) in keys {
-        if line.width() + key.len() + does.len() + 3 > width {
+        let gap = if line.width() == 0 { "  " } else { "   " };
+        if line.width() + gap.len() + key.len() + 1 + does.len() > width {
             break;
         }
-        line = line.bold(Tone::Plain, *key).add(Tone::Dim, format!(" {does}   "));
+        line = line.add(Tone::Plain, gap).bold(Tone::Plain, *key).add(Tone::Dim, format!(" {does}"));
     }
     line
 }
@@ -93,11 +94,15 @@ fn hints(keys: &[Hint], width: usize) -> Line {
 fn header(facts: &Facts, width: usize) -> Vec<Line> {
     let (machine, inner) = (&facts.machine, width - 4);
     let (tone, state) = health(machine.memory.health(), &about(machine.memory.free_mb));
+    let in_gb = state.contains(" GB");
     let mut left =
         Line::default().bold(Tone::Plain, format!("  {}", cut(machine.name.as_str(), width - 7 - state.width()))).add(tone, "  ● ").bold(tone, state);
     let known = !matches!(machine.memory.health(), Health::LastSeen(_));
     if known && width >= NARROW {
-        left = left.add(Tone::Dim, format!(" of {}", size(machine.memory.total_mb).trim_end_matches(" GB")));
+        left = left.add(Tone::Dim, {
+            let total = size(machine.memory.total_mb);
+            format!(" of {}", if in_gb { total.trim_end_matches(" GB") } else { &total })
+        });
     }
     let mut right = Line::default();
     for (name, state) in &machine.others {
@@ -209,6 +214,7 @@ fn detail(item: &Item, width: usize) -> Vec<Line> {
 
 fn history(facts: &Facts, width: usize) -> Vec<Line> {
     let (past, cells) = (&facts.history, (width - 8).min(60));
+    let end = if matches!(facts.machine.memory.health(), Health::LastSeen(_)) { "last seen" } else { "now" };
     let mut out = vec![Line::default().bold(Tone::Plain, "Free memory").add(Tone::Dim, format!("  last {} hours", past.hours)), Line::default()];
     if past.free_mb.is_empty() {
         out.push(Line::default().add(Tone::Dim, "Nothing recorded yet"));
@@ -221,7 +227,7 @@ fn history(facts: &Facts, width: usize) -> Vec<Line> {
             };
             out.push(Line::default().add(Tone::Dim, format!("{:>3} ", (low + step) / 1000)).add(Tone::Used, (0..cells).map(column).collect::<String>()));
         }
-        out.push(Line::default().add(Tone::Dim, format!("    {}h ago", past.hours)).spread(Line::default().add(Tone::Dim, "now"), cells + 4));
+        out.push(Line::default().add(Tone::Dim, format!("    {}h ago", past.hours)).spread(Line::default().add(Tone::Dim, end), cells + 4));
     }
     if let Some(most) = past.grew.iter().map(|(_, mb)| *mb).max() {
         out.extend([Line::default(), Line::default().bold(Tone::Plain, "Grew most today")]);
@@ -240,22 +246,35 @@ fn history(facts: &Facts, width: usize) -> Vec<Line> {
     out
 }
 
-fn clean_up(view: &View, facts: &Facts, width: usize, height: usize) -> Vec<Line> {
+fn clean_up(view: &mut View, facts: &Facts, width: usize, height: usize) -> Vec<Line> {
     let (chosen, room, column) = (view.chosen(facts), height.saturating_sub(19).max(3), width.min(40));
     let mut out = vec![];
     if chosen.is_empty() {
         let text = "Nothing is marked, so the agent will look at the whole machine and suggest what could go.";
         out.extend(wrap(text, width.min(70)).into_iter().map(|text| Line::default().add(Tone::Plain, text)));
     } else {
-        for item in chosen.iter().take(room) {
-            let name = Line::default().add(Tone::Done, "✓ ").add(Tone::Plain, cut(item.name.as_str(), 24));
+        view.scroll = view.scroll.min(chosen.len().saturating_sub(room));
+        for item in chosen.iter().skip(view.scroll).take(room) {
+            let (_, tone) = name_and_tone(item.case.verdict);
+            let name = Line::default().add(tone, "✓ ").add(Tone::Plain, cut(item.name.as_str(), (column - 12).min(24)));
             out.push(name.spread(Line::default().add(Tone::Plain, size(item.mb)), column));
         }
         if chosen.len() > room {
-            out.push(Line::default().add(Tone::Dim, format!("  and {} more", chosen.len() - room)));
+            let (above, below) = (view.scroll, chosen.len() - room - view.scroll);
+            let hidden = [("↑", above), ("↓", below)].map(|(sign, n)| if n > 0 { format!("{sign} {n} more  ") } else { String::new() });
+            out.push(Line::default().add(Tone::Dim, format!("  {}", hidden.concat())));
         }
+        let count = |verdict| chosen.iter().filter(|item| item.case.verdict == verdict).count();
+        let (unsure, used) = (count(Verdict::CantTell), count(Verdict::InUse));
+        if used > 0 {
+            out.push(Line::default().bold(Tone::Used, format!("  {used} in use now")));
+        }
+        if unsure > 0 {
+            out.push(Line::default().bold(Tone::Unsure, format!("  {unsure} we can't tell about")));
+        }
+        let tone = if used + unsure > 0 { Tone::Plain } else { Tone::Done };
         let total = size(chosen.iter().map(|item| item.mb).sum());
-        out.push(Line::default().add(Tone::Dim, "  Up to").spread(Line::default().bold(Tone::Done, total), column));
+        out.push(Line::default().add(Tone::Dim, "  Up to").spread(Line::default().bold(tone, total), column));
     }
     out.push(Line::default());
     let promise = "It checks everything again and asks you before changing anything.";
@@ -271,7 +290,8 @@ fn clean_up(view: &View, facts: &Facts, width: usize, height: usize) -> Vec<Line
 /// Before the first facts arrive.
 pub(crate) fn first_look(height: usize) -> Picture {
     let mut lines = vec![Line::default(), Line::default().add(Tone::Dim, "  Looking at this machine")];
-    lines.resize_with(height.max(2), Line::default);
+    lines.resize_with(height.max(3) - 1, Line::default);
+    lines.push(hints(&[("q", "quit")], 38));
     Picture(lines)
 }
 
@@ -287,12 +307,15 @@ fn empty_list(facts: &Facts, width: usize) -> Option<Vec<Line>> {
 
 fn status(view: &View, facts: &Facts, item: Option<&Item>, width: usize) -> Line {
     let marked = view.marked(facts);
+    let on_mark = item.is_none_or(|item| leaves(item).all(|leaf| view.marks.contains(&leaf.id)));
     if let Some(note) = &view.note {
-        Line::default().add(Tone::Done, format!("  {}", cut(note.as_str(), width - 4)))
-    } else if !marked.is_empty() {
+        Line::default().add(Tone::Plain, format!("  {}", cut(note.as_str(), width - 4)))
+    } else if !marked.is_empty() && (width >= NARROW || on_mark) {
         Line::default().bold(Tone::Done, format!("  ✓ {} marked, {}", marked.len(), size(marked.iter().map(|item| item.mb).sum())))
     } else if let (true, Some(item)) = (width < NARROW, item) {
         Line::default().add(Tone::Dim, format!("  {}", item.why.as_str()))
+    } else if !facts.items.is_empty() && facts.items.iter().all(|item| item.case.verdict == Verdict::InUse) {
+        Line::default().add(Tone::Dim, "  Nothing to clean up. Everything is in use.")
     } else {
         Line::default()
     }
@@ -321,6 +344,11 @@ fn list(view: &mut View, facts: &Facts, width: usize, height: usize) -> Vec<Line
     let at = places.iter().position(|place| *place == Some(view.index)).unwrap_or(0);
     let last_top = places.len().saturating_sub(room);
     view.top = view.top.min(last_top).min(if view.index > 1 { at } else { 0 }).max((at + 1).saturating_sub(room));
+    // The name of the group stays on top, so no row is ever without it. The cursor keeps clear of that line.
+    let named = |top: usize| matches!(places[top], Some(n) if matches!(rows[n], Row::Group(_)));
+    if view.top > 0 && at == view.top && !named(view.top) {
+        view.top -= 1;
+    }
     let longest = facts.items.iter().map(|item| item.mb).max().unwrap_or(1);
     let draw = |place: &Option<usize>| {
         let Some(n) = *place else { return Line::default() };
@@ -334,6 +362,10 @@ fn list(view: &mut View, facts: &Facts, width: usize, height: usize) -> Vec<Line
         if here { line.under_cursor() } else { line }
     };
     let mut body: Vec<Line> = places.iter().skip(view.top).take(room).map(draw).collect();
+    let group = rows.iter().take(places[view.top].map_or(0, |n| n + 1)).rev().find_map(|row| if let Row::Group(verdict) = row { Some(*verdict) } else { None });
+    if let (false, Some(verdict)) = (named(view.top), group) {
+        body[0] = group_row(view, facts, verdict, false, list_width).pad(list_width);
+    }
     body.resize_with(room, Line::default);
     let item = rows[view.index].item();
     if wide {
@@ -383,13 +415,19 @@ impl View {
                 let marked = leaves(item).all(|leaf| self.marks.contains(&leaf.id));
                 let (name, tone) = name_and_tone(item.case.verdict);
                 let title = if marked { format!("{name}  ✓ marked") } else { name.to_owned() };
-                let keys = [("esc", "back"), ("space", if marked { "unmark" } else { "mark" }), ("g", "go to tab"), ("c", "clean up")];
+                let mut keys = vec![("esc", "back"), ("space", if marked { "unmark" } else { "mark" }), ("c", "clean up")];
+                if item.tab.is_some() {
+                    keys.insert(if width < NARROW { 3 } else { 2 }, ("g", "go to tab"));
+                }
                 page(facts, self, (&title, tone), detail(item, inner), &keys, (width, height))
             }
             (Page::History, _) => page(facts, self, ("History", Tone::Plain), history(facts, inner), &[("esc", "back")], (width, height)),
             (Page::CleanUp(_), _) => {
                 let body = clean_up(self, facts, inner, height);
-                page(facts, self, ("Clean up", Tone::Done), body, &[("esc", "back")], (width, height))
+                let scroll = std::mem::take(&mut self.scroll); // The items scroll here, not the page.
+                let lines = page(facts, self, ("Clean up", Tone::Done), body, &[("esc", "back")], (width, height));
+                self.scroll = scroll;
+                lines
             }
             _ => list(self, facts, width, height),
         };

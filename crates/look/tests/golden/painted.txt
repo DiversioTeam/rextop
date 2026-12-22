@@ -97,17 +97,22 @@
 23:0 Reset Reset NONE
 23:2 Reset Reset BOLD space
 23:7 Rgb(139, 145, 155) Reset NONE  mark
+23:12 Reset Reset NONE
 23:15 Reset Reset BOLD enter
 23:20 Rgb(139, 145, 155) Reset NONE  open
+23:25 Reset Reset NONE
 23:28 Reset Reset BOLD c
 23:29 Rgb(139, 145, 155) Reset NONE  clean up
+23:38 Reset Reset NONE
 23:41 Reset Reset BOLD h
 23:42 Rgb(139, 145, 155) Reset NONE  history
+23:50 Reset Reset NONE
 23:53 Reset Reset BOLD tab
 23:56 Rgb(139, 145, 155) Reset NONE  machine
+23:64 Reset Reset NONE
 23:67 Reset Reset BOLD q
 23:68 Rgb(139, 145, 155) Reset NONE  quit
-23:76 Reset Reset NONE
+23:73 Reset Reset NONE
 === Light ===
 
 0:0 Reset Reset NONE
@@ -207,17 +212,22 @@
 23:0 Reset Reset NONE
 23:2 Reset Reset BOLD space
 23:7 Rgb(96, 103, 112) Reset NONE  mark
+23:12 Reset Reset NONE
 23:15 Reset Reset BOLD enter
 23:20 Rgb(96, 103, 112) Reset NONE  open
+23:25 Reset Reset NONE
 23:28 Reset Reset BOLD c
 23:29 Rgb(96, 103, 112) Reset NONE  clean up
+23:38 Reset Reset NONE
 23:41 Reset Reset BOLD h
 23:42 Rgb(96, 103, 112) Reset NONE  history
+23:50 Reset Reset NONE
 23:53 Reset Reset BOLD tab
 23:56 Rgb(96, 103, 112) Reset NONE  machine
+23:64 Reset Reset NONE
 23:67 Reset Reset BOLD q
 23:68 Rgb(96, 103, 112) Reset NONE  quit
-23:76 Reset Reset NONE
+23:73 Reset Reset NONE
 === None ===
 
 0:0 Reset Reset NONE

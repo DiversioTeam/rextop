@@ -217,6 +217,75 @@ fn an_empty_machine_says_so() {
     assert!(at(&facts, 80, 24, &[]).1.text().contains("Nothing to show"));
 }
 
+/// Item `n` of many, each its own group of one.
+fn many(count: u64, case: &Case) -> Facts {
+    let mut facts = facts();
+    let one = facts.items[0].clone();
+    facts.items = (0..count).map(|n| Item { id: Id(n), name: Name::fit(&format!("Thing {n}")), case: case.clone(), ..one.clone() }).collect();
+    facts
+}
+
+#[test]
+fn a_clean_up_shows_every_item_and_every_risk() {
+    let text = || words!(Fact, "Something");
+    let facts = many(30, &Case::cant_tell(text(), text(), text()));
+    for (width, height) in SIZES {
+        let (mut view, picture) = at(&facts, width, height, &[Key::Up, Key::Space, Key::Char('c')]);
+        let mut seen = picture.text();
+        for _ in 0..30 {
+            assert!(view.draw(&facts, width, height).text().contains("30 we can't tell about"), "{width}x{height}");
+            assert!(view.draw(&facts, width, height).text().contains("Copy the brief"), "{width}x{height}");
+            view.press(Key::Down, &facts);
+            seen += &view.draw(&facts, width, height).text();
+        }
+        assert!((0..30).all(|n| seen.contains(&format!("Thing {n} "))), "{width}x{height} never shows some items");
+    }
+}
+
+#[test]
+fn a_row_is_never_without_its_group() {
+    let text = || words!(Fact, "Something");
+    let facts = many(60, &Case::cant_tell(text(), text(), text()));
+    for (width, height) in SIZES {
+        let (mut view, _) = at(&facts, width, height, &[]);
+        for key in [[Key::Down; 65], [Key::Up; 65]].concat() {
+            view.press(key, &facts);
+            let text = view.draw(&facts, width, height).text();
+            assert!(
+                text.contains("Can't tell") && text.contains('▌') || text.contains("▌ In use") || text.contains("▌ Can't tell"),
+                "{width}x{height}\n{text}"
+            );
+        }
+    }
+}
+
+#[test]
+fn clean_up_from_an_open_item_includes_it() {
+    let facts = facts();
+    let (mut view, _) = at(&facts, 80, 24, &[Key::Space, Key::Down, Key::Enter, Key::Char('c')]);
+    let picked = vec![facts.items[0].id, facts.items[1].id];
+    assert_eq!(view.press(Key::Char('b'), &facts), Some(Ask::CopyBrief(Scope::Items(picked))));
+}
+
+#[test]
+fn nothing_to_choose_starts_nothing() {
+    let mut empty = facts();
+    empty.items.clear();
+    let (mut view, _) = at(&empty, 80, 24, &[Key::Char('c')]);
+    assert_eq!(view.press(Key::Char('1'), &empty), None);
+    let mut busy = facts();
+    busy.items.retain(|item| item.case.verdict == crate::Verdict::InUse);
+    let text = at(&busy, 80, 24, &[]).1.text();
+    assert!(text.contains("Nothing to clean up") && !text.contains("0 MB"), "{text}");
+}
+
+#[test]
+fn small_numbers_keep_their_units() {
+    let mut facts = facts();
+    facts.machine.memory.free_mb = 900;
+    assert!(at(&facts, 80, 24, &[]).1.text().contains("900 MB free of 62.5 GB"));
+}
+
 #[test]
 fn only_these_keys_do_anything() {
     let facts = facts();

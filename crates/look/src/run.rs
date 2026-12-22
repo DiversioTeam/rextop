@@ -48,6 +48,8 @@ const fn key(code: KeyCode, control: bool) -> Option<Key> {
         KeyCode::Char('c') if control => Key::Char('q'),
         KeyCode::Up | KeyCode::Char('k') => Key::Up,
         KeyCode::Down | KeyCode::Char('j') => Key::Down,
+        KeyCode::PageUp => Key::PageUp,
+        KeyCode::PageDown => Key::PageDown,
         KeyCode::Char(' ') => Key::Space,
         KeyCode::Enter => Key::Enter,
         KeyCode::Esc => Key::Esc,

@@ -12,6 +12,10 @@ pub enum Key {
     Up,
     /// Move down.
     Down,
+    /// Move up ten.
+    PageUp,
+    /// Move down ten.
+    PageDown,
     /// Mark.
     Space,
     /// Open.
@@ -156,6 +160,9 @@ impl View {
     pub(crate) fn rows<'a>(&self, facts: &'a Facts) -> Vec<Row<'a>> {
         let mut rows = vec![];
         for verdict in [Verdict::LikelyFinished, Verdict::CantTell, Verdict::InUse] {
+            if verdict != Verdict::InUse && of_group(facts, verdict).next().is_none() {
+                continue;
+            }
             rows.push(Row::Group(verdict));
             if verdict == Verdict::InUse && !self.in_use_shown() {
                 continue;
@@ -271,8 +278,9 @@ impl View {
 
     fn ask_for_clean_up(&mut self, facts: &Facts) {
         let mut ids: Vec<Id> = self.marked(facts).iter().map(|item| item.id).collect();
-        if ids.is_empty() && self.page == Page::Detail {
-            ids = self.current(facts).and_then(Row::item).map(|item| leaves(item).map(|leaf| leaf.id).collect()).unwrap_or_default();
+        // What is open is always included. Everything else that is marked is listed on the next page too.
+        if let (Page::Detail, Some(item)) = (&self.page, self.current(facts).and_then(Row::item)) {
+            ids.extend(leaves(item).map(|leaf| leaf.id).filter(|id| !self.marks.contains(id)));
         }
         self.scroll = 0;
         self.page = Page::CleanUp(if ids.is_empty() { Scope::WholeMachine } else { Scope::Items(ids) });
@@ -294,6 +302,11 @@ impl View {
             (Page::List, Key::Tab) => return Some(Ask::NextMachine),
             (Page::List, Key::Char('h')) => self.page = Page::History,
             (Page::List, _) if old => self.say(crate::words!(Fact, "This machine isn't answering, so there is nothing to choose")),
+            (Page::List, _) if facts.items.is_empty() => self.say(crate::words!(Fact, "There is nothing to choose")),
+            (Page::List, Key::PageUp) => self.move_to(self.index.saturating_sub(10), facts),
+            (Page::List, Key::PageDown) => self.move_to(self.index + 10, facts),
+            (_, Key::PageUp) => self.scroll = self.scroll.saturating_sub(10),
+            (_, Key::PageDown) => self.scroll += 10,
             (Page::List, Key::Up) => self.move_to(self.index.saturating_sub(1), facts),
             (Page::List, Key::Down) => self.move_to(self.index + 1, facts),
             (Page::List, Key::Enter) => self.enter(facts),

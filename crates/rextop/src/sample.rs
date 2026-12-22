@@ -105,7 +105,7 @@ fn items() -> Vec<Item> {
                     Case::cant_tell(
                         words!(Fact, "Whether you still want to continue it"),
                         words!(Fact, "Anything typed but not sent"),
-                        words!(Fact, "Undo for 10 minutes, then resume the session"),
+                        words!(Fact, "Resume the session in a new tab"),
                     )
                     .finished(words!(Fact, "It said it was done")),
                 )
@@ -119,7 +119,7 @@ fn items() -> Vec<Item> {
                     Case::cant_tell(
                         words!(Fact, "Whether you still want to continue it"),
                         words!(Fact, "Anything typed but not sent"),
-                        words!(Fact, "Undo for 10 minutes, then resume the session"),
+                        words!(Fact, "Resume the session in a new tab"),
                     )
                     .finished(words!(Fact, "It said it was done")),
                 )
@@ -133,7 +133,7 @@ fn items() -> Vec<Item> {
                     Case::cant_tell(
                         words!(Fact, "Whether you still want to continue it"),
                         words!(Fact, "Anything typed but not sent"),
-                        words!(Fact, "Undo for 10 minutes, then resume the session"),
+                        words!(Fact, "Resume the session in a new tab"),
                     )
                     .needed(words!(Fact, "It never said it was done")),
                 )
@@ -147,7 +147,7 @@ fn items() -> Vec<Item> {
                     Case::cant_tell(
                         words!(Fact, "Whether you still want to continue it"),
                         words!(Fact, "Anything typed but not sent"),
-                        words!(Fact, "Undo for 10 minutes, then resume the session"),
+                        words!(Fact, "Resume the session in a new tab"),
                     )
                     .needed(words!(Fact, "It never said it was done")),
                 )
@@ -161,7 +161,7 @@ fn items() -> Vec<Item> {
                     Case::cant_tell(
                         words!(Fact, "Whether you still want to continue it"),
                         words!(Fact, "Anything typed but not sent"),
-                        words!(Fact, "Undo for 10 minutes, then resume the session"),
+                        words!(Fact, "Resume the session in a new tab"),
                     )
                     .finished(words!(Fact, "It said it was done")),
                 )
@@ -175,7 +175,7 @@ fn items() -> Vec<Item> {
                     Case::cant_tell(
                         words!(Fact, "Whether you still want to continue it"),
                         words!(Fact, "Anything typed but not sent"),
-                        words!(Fact, "Undo for 10 minutes, then resume the session"),
+                        words!(Fact, "Resume the session in a new tab"),
                     )
                     .finished(words!(Fact, "It said it was done")),
                 )
@@ -252,8 +252,8 @@ fn items() -> Vec<Item> {
                     words!(Fact, "An agent in the tab 'Reviewer'"),
                     Case::in_use(
                         words!(Fact, "It is working now"),
-                        words!(Fact, "Anything typed but not sent"),
-                        words!(Fact, "Undo for 10 minutes, then resume the session"),
+                        words!(Fact, "The work it is doing right now"),
+                        words!(Fact, "Resume the session in a new tab"),
                     )
                     .unknown(words!(Fact, "Whether you still want to continue it")),
                 )
@@ -266,8 +266,8 @@ fn items() -> Vec<Item> {
                     words!(Fact, "An agent in the tab 'Events site'"),
                     Case::in_use(
                         words!(Fact, "It is working now"),
-                        words!(Fact, "Anything typed but not sent"),
-                        words!(Fact, "Undo for 10 minutes, then resume the session"),
+                        words!(Fact, "The work it is doing right now"),
+                        words!(Fact, "Resume the session in a new tab"),
                     )
                     .unknown(words!(Fact, "Whether you still want to continue it")),
                 )
@@ -281,7 +281,7 @@ fn items() -> Vec<Item> {
                     Case::in_use(
                         words!(Fact, "It asked you a question 12 hours ago"),
                         words!(Fact, "Anything typed but not sent"),
-                        words!(Fact, "Undo for 10 minutes, then resume the session"),
+                        words!(Fact, "Resume the session in a new tab"),
                     )
                     .unknown(words!(Fact, "Whether you still want to continue it")),
                 )
@@ -294,8 +294,8 @@ fn items() -> Vec<Item> {
                     words!(Fact, "An agent in the tab 'Survey model'"),
                     Case::in_use(
                         words!(Fact, "It is working now"),
-                        words!(Fact, "Anything typed but not sent"),
-                        words!(Fact, "Undo for 10 minutes, then resume the session"),
+                        words!(Fact, "The work it is doing right now"),
+                        words!(Fact, "Resume the session in a new tab"),
                     )
                     .unknown(words!(Fact, "Whether you still want to continue it")),
                 )
@@ -308,8 +308,8 @@ fn items() -> Vec<Item> {
                     words!(Fact, "An agent in the tab 'Slack thread'"),
                     Case::in_use(
                         words!(Fact, "It is working now"),
-                        words!(Fact, "Anything typed but not sent"),
-                        words!(Fact, "Undo for 10 minutes, then resume the session"),
+                        words!(Fact, "The work it is doing right now"),
+                        words!(Fact, "Resume the session in a new tab"),
                     )
                     .unknown(words!(Fact, "Whether you still want to continue it")),
                 )
@@ -322,8 +322,8 @@ fn items() -> Vec<Item> {
                     words!(Fact, "An agent in the tab 'Platform core'"),
                     Case::in_use(
                         words!(Fact, "It is working now"),
-                        words!(Fact, "Anything typed but not sent"),
-                        words!(Fact, "Undo for 10 minutes, then resume the session"),
+                        words!(Fact, "The work it is doing right now"),
+                        words!(Fact, "Resume the session in a new tab"),
                     )
                     .unknown(words!(Fact, "Whether you still want to continue it")),
                 )
@@ -337,7 +337,7 @@ fn items() -> Vec<Item> {
                     Case::in_use(
                         words!(Fact, "It was active 38 minutes ago"),
                         words!(Fact, "Anything typed but not sent"),
-                        words!(Fact, "Undo for 10 minutes, then resume the session"),
+                        words!(Fact, "Resume the session in a new tab"),
                     )
                     .unknown(words!(Fact, "Whether you still want to continue it")),
                 )
@@ -350,8 +350,8 @@ fn items() -> Vec<Item> {
                     words!(Fact, "An agent in the tab 'Site model'"),
                     Case::in_use(
                         words!(Fact, "It is working now"),
-                        words!(Fact, "Anything typed but not sent"),
-                        words!(Fact, "Undo for 10 minutes, then resume the session"),
+                        words!(Fact, "The work it is doing right now"),
+                        words!(Fact, "Resume the session in a new tab"),
                     )
                     .unknown(words!(Fact, "Whether you still want to continue it")),
                 )
