@@ -1,8 +1,8 @@
 //! What each key does. The same everywhere, and nothing here can stop or delete anything.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use crate::facts::{Facts, Id, Item, Verdict};
+use crate::facts::{Facts, Health, Id, Item, Verdict};
 use crate::words::{Fact, Name};
 
 /// Every key there is.
@@ -63,12 +63,13 @@ pub enum Ask {
     Quit,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Page {
     List,
     Detail,
     History,
-    CleanUp { from_detail: bool },
+    /// The scope is fixed when the page opens. A refresh can shrink it, never widen it.
+    CleanUp(Scope),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -87,22 +88,53 @@ impl<'a> Row<'a> {
     }
 }
 
+/// What the cursor is on. An item, not a row number, so a refresh can't swap it for another.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Spot {
+    Group(Verdict),
+    Item(Id),
+}
+
+impl Row<'_> {
+    pub(crate) const fn spot(self) -> Spot {
+        match self {
+            Self::Group(verdict) => Spot::Group(verdict),
+            Self::Item(item) | Self::Part(item) => Spot::Item(item.id),
+        }
+    }
+}
+
 /// Where the owner is: the page, the cursor, what is open and what is marked.
 #[derive(Clone, Debug)]
 pub struct View {
     pub(crate) page: Page,
-    pub(crate) cursor: usize,
+    pub(crate) spot: Option<Spot>,
+    pub(crate) index: usize,
     pub(crate) top: usize,
+    pub(crate) scroll: usize,
     pub(crate) open: BTreeSet<Id>,
     pub(crate) in_use_open: bool,
     pub(crate) marks: BTreeSet<Id>,
     pub(crate) note: Option<Fact>,
     pub(crate) roomy: bool,
+    order: BTreeMap<Id, usize>,
 }
 
 impl Default for View {
     fn default() -> Self {
-        Self { page: Page::List, cursor: 1, top: 0, open: BTreeSet::new(), in_use_open: false, marks: BTreeSet::new(), note: None, roomy: false }
+        Self {
+            page: Page::List,
+            spot: None,
+            index: 1,
+            top: 0,
+            scroll: 0,
+            open: BTreeSet::new(),
+            in_use_open: false,
+            marks: BTreeSet::new(),
+            note: None,
+            roomy: false,
+            order: BTreeMap::new(),
+        }
     }
 }
 
@@ -128,7 +160,9 @@ impl View {
             if verdict == Verdict::InUse && !self.in_use_shown() {
                 continue;
             }
-            for item in of_group(facts, verdict) {
+            let mut items: Vec<_> = of_group(facts, verdict).collect();
+            items.sort_by_key(|item| self.order.get(&item.id).copied().unwrap_or(usize::MAX));
+            for item in items {
                 rows.push(Row::Item(item));
                 if self.open.contains(&item.id) {
                     rows.extend(item.parts.iter().map(Row::Part));
@@ -142,21 +176,67 @@ impl View {
         facts.items.iter().flat_map(leaves).filter(|item| self.marks.contains(&item.id)).collect()
     }
 
+    /// The items a clean-up would cover. Empty means the whole machine, and only on purpose.
     pub(crate) fn chosen<'a>(&self, facts: &'a Facts) -> Vec<&'a Item> {
-        let marked = self.marked(facts);
-        if marked.is_empty() && self.page == (Page::CleanUp { from_detail: true }) {
-            return self.current(facts).and_then(Row::item).map(|item| leaves(item).collect()).unwrap_or_default();
-        }
-        marked
+        let Page::CleanUp(Scope::Items(ids)) = &self.page else { return vec![] };
+        facts.items.iter().flat_map(leaves).filter(|item| ids.contains(&item.id)).collect()
     }
 
     pub(crate) fn current<'a>(&self, facts: &'a Facts) -> Option<Row<'a>> {
+        self.rows(facts).get(self.index).copied()
+    }
+
+    fn go_to_list(&mut self) {
+        self.page = Page::List;
+        self.scroll = 0;
+    }
+
+    fn move_to(&mut self, index: usize, facts: &Facts) {
         let rows = self.rows(facts);
-        rows.get(self.cursor.min(rows.len() - 1)).copied()
+        self.index = index.min(rows.len() - 1);
+        self.spot = Some(rows[self.index].spot());
+    }
+
+    /// Catches up with new facts, and keeps the owner where they were.
+    pub(crate) fn sync(&mut self, facts: &Facts) {
+        for item in &facts.items {
+            let last = self.order.len();
+            self.order.entry(item.id).or_insert(last);
+        }
+        let here: BTreeSet<Id> = facts.items.iter().flat_map(|item| leaves(item).chain([item])).map(|item| item.id).collect();
+        self.marks.retain(|id| here.contains(id));
+        let old = matches!(facts.machine.memory.health(), Health::LastSeen(_));
+        if old && matches!(self.page, Page::Detail | Page::CleanUp(_)) {
+            self.go_to_list();
+        }
+        if let Page::CleanUp(Scope::Items(ids)) = &mut self.page {
+            ids.retain(|id| here.contains(id));
+            if ids.is_empty() {
+                self.go_to_list();
+                self.say(crate::words!(Fact, "What you picked is already gone"));
+            }
+        }
+        let rows = self.rows(facts);
+        match rows.iter().position(|row| Some(row.spot()) == self.spot) {
+            Some(index) => self.index = index,
+            None => {
+                let had_one = self.spot.is_some();
+                self.move_to(self.index, facts);
+                if had_one && self.page == Page::Detail {
+                    self.go_to_list();
+                    self.say(crate::words!(Fact, "That one is already gone"));
+                }
+            }
+        }
+    }
+
+    /// Sorts by size again. Only while nobody is using the keys, so rows never move under the cursor.
+    pub(crate) fn settle(&mut self) {
+        self.order.clear();
     }
 
     /// Shows one line of feedback until the next key.
-    pub fn say(&mut self, note: Fact) {
+    pub(crate) fn say(&mut self, note: Fact) {
         self.note = Some(note);
     }
 
@@ -189,42 +269,49 @@ impl View {
         }
     }
 
-    fn clean_up(&mut self, key: Key, facts: &Facts) -> Option<Ask> {
-        let items = self.chosen(facts);
-        let scope = if items.is_empty() { Scope::WholeMachine } else { Scope::Items(items.iter().map(|item| item.id).collect()) };
-        let Key::Char(c) = key else { return None };
-        let ask = match Agent::ALL.iter().find(|(digit, ..)| *digit == c) {
-            Some((_, agent, _)) => Ask::Start(*agent, scope),
-            None if c == 'b' => Ask::CopyBrief(scope),
-            None => return None,
-        };
-        self.page = Page::List;
-        Some(ask)
+    fn ask_for_clean_up(&mut self, facts: &Facts) {
+        let mut ids: Vec<Id> = self.marked(facts).iter().map(|item| item.id).collect();
+        if ids.is_empty() && self.page == Page::Detail {
+            ids = self.current(facts).and_then(Row::item).map(|item| leaves(item).map(|leaf| leaf.id).collect()).unwrap_or_default();
+        }
+        self.scroll = 0;
+        self.page = Page::CleanUp(if ids.is_empty() { Scope::WholeMachine } else { Scope::Items(ids) });
     }
 
     /// Handles a key.
     pub fn press(&mut self, key: Key, facts: &Facts) -> Option<Ask> {
         self.note = None;
-        self.cursor = self.cursor.min(self.rows(facts).len() - 1);
-        let machine_is_known = !matches!(facts.machine.health, crate::Health::LastSeen(_));
-        match (self.page, key) {
-            (_, Key::Char('q')) => return Some(Ask::Quit),
-            (_, Key::Esc) => self.page = Page::List,
-            (Page::CleanUp { .. }, _) => return self.clean_up(key, facts),
-            (Page::List, Key::Up) => self.cursor = self.cursor.saturating_sub(1),
-            (Page::List, Key::Down) => self.cursor = (self.cursor + 1).min(self.rows(facts).len() - 1),
-            (Page::List, Key::Enter) => self.enter(facts),
-            (Page::List | Page::Detail, Key::Space) => self.mark(facts),
-            (Page::List | Page::Detail, Key::Char('c')) if machine_is_known => {
-                self.page = Page::CleanUp { from_detail: self.page == Page::Detail };
-            }
-            (Page::List | Page::Detail, Key::Char('c')) => self.say(crate::words!(Fact, "This machine isn't answering, so there is nothing to clean up yet")),
-            (Page::List, Key::Char('h')) => self.page = Page::History,
+        self.sync(facts);
+        if key == Key::Char('q') {
+            return Some(Ask::Quit);
+        }
+        if key == Key::Esc {
+            self.go_to_list();
+            return None;
+        }
+        let old = matches!(facts.machine.memory.health(), Health::LastSeen(_));
+        match (self.page.clone(), key) {
             (Page::List, Key::Tab) => return Some(Ask::NextMachine),
+            (Page::List, Key::Char('h')) => self.page = Page::History,
+            (Page::List, _) if old => self.say(crate::words!(Fact, "This machine isn't answering, so there is nothing to choose")),
+            (Page::List, Key::Up) => self.move_to(self.index.saturating_sub(1), facts),
+            (Page::List, Key::Down) => self.move_to(self.index + 1, facts),
+            (Page::List, Key::Enter) => self.enter(facts),
+            (_, Key::Up) => self.scroll = self.scroll.saturating_sub(1),
+            (_, Key::Down) => self.scroll += 1,
+            (Page::List | Page::Detail, Key::Space) => self.mark(facts),
+            (Page::List | Page::Detail, Key::Char('c')) => self.ask_for_clean_up(facts),
             (Page::Detail, Key::Char('g')) => match self.current(facts).and_then(Row::item).and_then(|item| item.tab.clone()) {
                 Some(tab) => return Some(Ask::GoToTab(tab)),
                 None => self.say(crate::words!(Fact, "This one has no tab")),
             },
+            (Page::CleanUp(scope), Key::Char(c)) => {
+                let agent = Agent::ALL.iter().find(|(digit, ..)| *digit == c).map(|(_, agent, _)| *agent);
+                if agent.is_some() || c == 'b' {
+                    self.go_to_list();
+                    return Some(agent.map_or(Ask::CopyBrief(scope.clone()), |agent| Ask::Start(agent, scope)));
+                }
+            }
             _ => {}
         }
         None

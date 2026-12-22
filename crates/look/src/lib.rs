@@ -17,7 +17,7 @@ mod run;
 mod screens;
 mod words;
 
-pub use facts::{Case, Facts, Health, History, Id, Item, Machine, Verdict};
+pub use facts::{Case, Facts, History, Id, Item, Machine, Memory, Verdict};
 pub use keys::{Agent, Ask, Key, Scope, View};
 pub use paint::Picture;
 pub use run::run;

@@ -1,0 +1,288 @@
+=== Dark ===
+
+0:0 Reset Reset NONE
+1:0 Reset Reset BOLD   atlas
+1:7 Rgb(76, 195, 138) Reset NONE   ●
+1:11 Rgb(76, 195, 138) Reset BOLD 30 GB free
+1:21 Rgb(139, 145, 155) Reset NONE  of 62.5
+1:29 Reset Reset NONE
+1:70 Rgb(139, 145, 155) Reset NONE studio
+1:76 Rgb(76, 195, 138) Reset NONE  ●
+2:0 Reset Reset NONE
+3:0 Reset Reset NONE
+3:2 Rgb(76, 195, 138) Reset NONE ██████
+3:8 Rgb(240, 180, 41) Reset NONE ███████████████
+3:23 Rgb(110, 168, 254) Reset NONE ███████████████████
+3:42 Rgb(52, 57, 66) Reset NONE ████████████████████████████████████
+3:78 Reset Reset NONE
+4:0 Reset Reset NONE
+5:0 Rgb(139, 145, 155) Reset NONE   Swap is full, no pressure   ·   Reviewer is using 444% CPU
+5:60 Reset Reset NONE
+6:0 Reset Reset NONE
+7:0 Rgb(76, 195, 138) Reset NONE
+7:2 Rgb(76, 195, 138) Reset BOLD Likely finished
+7:17 Reset Reset NONE
+7:34 Rgb(76, 195, 138) Reset BOLD 4.6 GB
+7:40 Reset Reset NONE
+8:0 Rgb(76, 195, 138) Reset NONE
+8:2 Rgb(76, 195, 138) Reset BOLD
+8:4 Reset Reset NONE Old screenshots               3.9 GB
+8:42 Rgb(76, 195, 138) Reset NONE ━━━━
+8:46 Reset Reset NONE
+8:54 Rgb(139, 145, 155) Reset NONE untouched for 12h
+8:71 Reset Reset NONE
+9:0 Rgb(76, 195, 138) Rgb(35, 40, 49) NONE ▌
+9:2 Rgb(76, 195, 138) Rgb(35, 40, 49) BOLD ✓
+9:4 Reset Rgb(35, 40, 49) BOLD 10 browser drivers
+9:22 Reset Rgb(35, 40, 49) NONE
+9:30 Reset Rgb(35, 40, 49) BOLD     700 MB
+9:40 Reset Rgb(35, 40, 49) NONE
+9:42 Rgb(76, 195, 138) Rgb(35, 40, 49) NONE ━
+9:43 Reset Rgb(35, 40, 49) NONE
+9:54 Rgb(139, 145, 155) Rgb(35, 40, 49) NONE app gone, agent working
+9:77 Reset Rgb(35, 40, 49) NONE
+10:0 Reset Reset NONE
+11:0 Rgb(240, 180, 41) Reset NONE
+11:2 Rgb(240, 180, 41) Reset BOLD Can't tell
+11:12 Reset Reset NONE
+11:33 Rgb(240, 180, 41) Reset BOLD 13.1 GB
+11:40 Reset Reset NONE
+12:0 Rgb(240, 180, 41) Reset NONE
+12:2 Rgb(76, 195, 138) Reset BOLD
+12:4 Reset Reset NONE Chrome                        9.2 GB
+12:42 Rgb(240, 180, 41) Reset NONE ━━━━━━━━━━
+12:52 Reset Reset NONE
+12:54 Rgb(139, 145, 155) Reset NONE 10 pages, largest 2.4 GB
+12:78 Reset Reset NONE
+13:0 Rgb(240, 180, 41) Reset NONE
+13:2 Rgb(76, 195, 138) Reset BOLD
+13:4 Reset Reset NONE Temp files
+13:14 Rgb(139, 145, 155) Reset NONE  ▸
+13:16 Reset Reset NONE                   1.9 GB
+13:42 Rgb(240, 180, 41) Reset NONE ━━
+13:44 Reset Reset NONE
+13:54 Rgb(139, 145, 155) Reset NONE last use unknown
+13:70 Reset Reset NONE
+14:0 Rgb(240, 180, 41) Reset NONE
+14:2 Rgb(76, 195, 138) Reset BOLD
+14:4 Reset Reset NONE 6 quiet agents
+14:18 Rgb(139, 145, 155) Reset NONE  ▸
+14:20 Reset Reset NONE               1.7 GB
+14:42 Rgb(240, 180, 41) Reset NONE ━━
+14:44 Reset Reset NONE
+14:54 Rgb(139, 145, 155) Reset NONE quiet for 9h to 35h
+14:73 Reset Reset NONE
+15:0 Rgb(240, 180, 41) Reset NONE
+15:2 Rgb(76, 195, 138) Reset BOLD
+15:4 Reset Reset NONE 3 test servers
+15:18 Rgb(139, 145, 155) Reset NONE  ▸
+15:20 Reset Reset NONE               252 MB
+15:42 Rgb(240, 180, 41) Reset NONE ╸
+15:43 Reset Reset NONE
+15:54 Rgb(139, 145, 155) Reset NONE nobody connected now
+15:74 Reset Reset NONE
+16:0 Reset Reset NONE
+17:0 Rgb(110, 168, 254) Reset NONE
+17:2 Rgb(110, 168, 254) Reset BOLD In use
+17:8 Rgb(139, 145, 155) Reset NONE   ▸
+17:11 Reset Reset NONE
+17:33 Rgb(110, 168, 254) Reset BOLD 13.5 GB
+17:40 Reset Reset NONE
+18:0 Reset Reset NONE
+19:0 Reset Reset NONE
+20:0 Reset Reset NONE
+21:0 Reset Reset NONE
+22:0 Rgb(76, 195, 138) Reset BOLD   ✓ 1 marked, 700 MB
+22:20 Reset Reset NONE
+23:0 Reset Reset NONE
+23:2 Reset Reset BOLD space
+23:7 Rgb(139, 145, 155) Reset NONE  mark
+23:15 Reset Reset BOLD enter
+23:20 Rgb(139, 145, 155) Reset NONE  open
+23:28 Reset Reset BOLD c
+23:29 Rgb(139, 145, 155) Reset NONE  clean up
+23:41 Reset Reset BOLD h
+23:42 Rgb(139, 145, 155) Reset NONE  history
+23:53 Reset Reset BOLD tab
+23:56 Rgb(139, 145, 155) Reset NONE  machine
+23:67 Reset Reset BOLD q
+23:68 Rgb(139, 145, 155) Reset NONE  quit
+23:76 Reset Reset NONE
+=== Light ===
+
+0:0 Reset Reset NONE
+1:0 Reset Reset BOLD   atlas
+1:7 Rgb(24, 121, 78) Reset NONE   ●
+1:11 Rgb(24, 121, 78) Reset BOLD 30 GB free
+1:21 Rgb(96, 103, 112) Reset NONE  of 62.5
+1:29 Reset Reset NONE
+1:70 Rgb(96, 103, 112) Reset NONE studio
+1:76 Rgb(24, 121, 78) Reset NONE  ●
+2:0 Reset Reset NONE
+3:0 Reset Reset NONE
+3:2 Rgb(24, 121, 78) Reset NONE ██████
+3:8 Rgb(153, 79, 0) Reset NONE ███████████████
+3:23 Rgb(11, 104, 203) Reset NONE ███████████████████
+3:42 Rgb(223, 227, 232) Reset NONE ████████████████████████████████████
+3:78 Reset Reset NONE
+4:0 Reset Reset NONE
+5:0 Rgb(96, 103, 112) Reset NONE   Swap is full, no pressure   ·   Reviewer is using 444% CPU
+5:60 Reset Reset NONE
+6:0 Reset Reset NONE
+7:0 Rgb(24, 121, 78) Reset NONE
+7:2 Rgb(24, 121, 78) Reset BOLD Likely finished
+7:17 Reset Reset NONE
+7:34 Rgb(24, 121, 78) Reset BOLD 4.6 GB
+7:40 Reset Reset NONE
+8:0 Rgb(24, 121, 78) Reset NONE
+8:2 Rgb(24, 121, 78) Reset BOLD
+8:4 Reset Reset NONE Old screenshots               3.9 GB
+8:42 Rgb(24, 121, 78) Reset NONE ━━━━
+8:46 Reset Reset NONE
+8:54 Rgb(96, 103, 112) Reset NONE untouched for 12h
+8:71 Reset Reset NONE
+9:0 Rgb(24, 121, 78) Rgb(237, 241, 246) NONE ▌
+9:2 Rgb(24, 121, 78) Rgb(237, 241, 246) BOLD ✓
+9:4 Reset Rgb(237, 241, 246) BOLD 10 browser drivers
+9:22 Reset Rgb(237, 241, 246) NONE
+9:30 Reset Rgb(237, 241, 246) BOLD     700 MB
+9:40 Reset Rgb(237, 241, 246) NONE
+9:42 Rgb(24, 121, 78) Rgb(237, 241, 246) NONE ━
+9:43 Reset Rgb(237, 241, 246) NONE
+9:54 Rgb(96, 103, 112) Rgb(237, 241, 246) NONE app gone, agent working
+9:77 Reset Rgb(237, 241, 246) NONE
+10:0 Reset Reset NONE
+11:0 Rgb(153, 79, 0) Reset NONE
+11:2 Rgb(153, 79, 0) Reset BOLD Can't tell
+11:12 Reset Reset NONE
+11:33 Rgb(153, 79, 0) Reset BOLD 13.1 GB
+11:40 Reset Reset NONE
+12:0 Rgb(153, 79, 0) Reset NONE
+12:2 Rgb(24, 121, 78) Reset BOLD
+12:4 Reset Reset NONE Chrome                        9.2 GB
+12:42 Rgb(153, 79, 0) Reset NONE ━━━━━━━━━━
+12:52 Reset Reset NONE
+12:54 Rgb(96, 103, 112) Reset NONE 10 pages, largest 2.4 GB
+12:78 Reset Reset NONE
+13:0 Rgb(153, 79, 0) Reset NONE
+13:2 Rgb(24, 121, 78) Reset BOLD
+13:4 Reset Reset NONE Temp files
+13:14 Rgb(96, 103, 112) Reset NONE  ▸
+13:16 Reset Reset NONE                   1.9 GB
+13:42 Rgb(153, 79, 0) Reset NONE ━━
+13:44 Reset Reset NONE
+13:54 Rgb(96, 103, 112) Reset NONE last use unknown
+13:70 Reset Reset NONE
+14:0 Rgb(153, 79, 0) Reset NONE
+14:2 Rgb(24, 121, 78) Reset BOLD
+14:4 Reset Reset NONE 6 quiet agents
+14:18 Rgb(96, 103, 112) Reset NONE  ▸
+14:20 Reset Reset NONE               1.7 GB
+14:42 Rgb(153, 79, 0) Reset NONE ━━
+14:44 Reset Reset NONE
+14:54 Rgb(96, 103, 112) Reset NONE quiet for 9h to 35h
+14:73 Reset Reset NONE
+15:0 Rgb(153, 79, 0) Reset NONE
+15:2 Rgb(24, 121, 78) Reset BOLD
+15:4 Reset Reset NONE 3 test servers
+15:18 Rgb(96, 103, 112) Reset NONE  ▸
+15:20 Reset Reset NONE               252 MB
+15:42 Rgb(153, 79, 0) Reset NONE ╸
+15:43 Reset Reset NONE
+15:54 Rgb(96, 103, 112) Reset NONE nobody connected now
+15:74 Reset Reset NONE
+16:0 Reset Reset NONE
+17:0 Rgb(11, 104, 203) Reset NONE
+17:2 Rgb(11, 104, 203) Reset BOLD In use
+17:8 Rgb(96, 103, 112) Reset NONE   ▸
+17:11 Reset Reset NONE
+17:33 Rgb(11, 104, 203) Reset BOLD 13.5 GB
+17:40 Reset Reset NONE
+18:0 Reset Reset NONE
+19:0 Reset Reset NONE
+20:0 Reset Reset NONE
+21:0 Reset Reset NONE
+22:0 Rgb(24, 121, 78) Reset BOLD   ✓ 1 marked, 700 MB
+22:20 Reset Reset NONE
+23:0 Reset Reset NONE
+23:2 Reset Reset BOLD space
+23:7 Rgb(96, 103, 112) Reset NONE  mark
+23:15 Reset Reset BOLD enter
+23:20 Rgb(96, 103, 112) Reset NONE  open
+23:28 Reset Reset BOLD c
+23:29 Rgb(96, 103, 112) Reset NONE  clean up
+23:41 Reset Reset BOLD h
+23:42 Rgb(96, 103, 112) Reset NONE  history
+23:53 Reset Reset BOLD tab
+23:56 Rgb(96, 103, 112) Reset NONE  machine
+23:67 Reset Reset BOLD q
+23:68 Rgb(96, 103, 112) Reset NONE  quit
+23:76 Reset Reset NONE
+=== None ===
+
+0:0 Reset Reset NONE
+1:0 Reset Reset BOLD   atlas
+1:7 Reset Reset NONE   ●
+1:11 Reset Reset BOLD 30 GB free
+1:21 Reset Reset NONE  of 62.5                                         studio ●
+2:0 Reset Reset NONE
+3:0 Reset Reset NONE   ████████████████████████████████████████████████████████████████████████████
+4:0 Reset Reset NONE
+5:0 Reset Reset NONE   Swap is full, no pressure   ·   Reviewer is using 444% CPU
+6:0 Reset Reset NONE
+7:0 Reset Reset NONE
+7:2 Reset Reset BOLD Likely finished
+7:17 Reset Reset NONE
+7:34 Reset Reset BOLD 4.6 GB
+7:40 Reset Reset NONE
+8:0 Reset Reset NONE
+8:2 Reset Reset BOLD
+8:4 Reset Reset NONE Old screenshots               3.9 GB  ━━━━        untouched for 12h
+9:0 Reset Reset REVERSED ▌
+9:2 Reset Reset BOLD | REVERSED ✓ 10 browser drivers
+9:22 Reset Reset REVERSED
+9:30 Reset Reset BOLD | REVERSED     700 MB
+9:40 Reset Reset REVERSED   ━           app gone, agent working
+10:0 Reset Reset NONE
+11:0 Reset Reset NONE
+11:2 Reset Reset BOLD Can't tell
+11:12 Reset Reset NONE
+11:33 Reset Reset BOLD 13.1 GB
+11:40 Reset Reset NONE
+12:0 Reset Reset NONE
+12:2 Reset Reset BOLD
+12:4 Reset Reset NONE Chrome                        9.2 GB  ━━━━━━━━━━  10 pages, largest 2.4 GB
+13:0 Reset Reset NONE
+13:2 Reset Reset BOLD
+13:4 Reset Reset NONE Temp files ▸                  1.9 GB  ━━          last use unknown
+14:0 Reset Reset NONE
+14:2 Reset Reset BOLD
+14:4 Reset Reset NONE 6 quiet agents ▸              1.7 GB  ━━          quiet for 9h to 35h
+15:0 Reset Reset NONE
+15:2 Reset Reset BOLD
+15:4 Reset Reset NONE 3 test servers ▸              252 MB  ╸           nobody connected now
+16:0 Reset Reset NONE
+17:0 Reset Reset NONE
+17:2 Reset Reset BOLD In use
+17:8 Reset Reset NONE   ▸
+17:33 Reset Reset BOLD 13.5 GB
+17:40 Reset Reset NONE
+18:0 Reset Reset NONE
+19:0 Reset Reset NONE
+20:0 Reset Reset NONE
+21:0 Reset Reset NONE
+22:0 Reset Reset BOLD   ✓ 1 marked, 700 MB
+22:20 Reset Reset NONE
+23:0 Reset Reset NONE
+23:2 Reset Reset BOLD space
+23:7 Reset Reset NONE  mark
+23:15 Reset Reset BOLD enter
+23:20 Reset Reset NONE  open
+23:28 Reset Reset BOLD c
+23:29 Reset Reset NONE  clean up
+23:41 Reset Reset BOLD h
+23:42 Reset Reset NONE  history
+23:53 Reset Reset BOLD tab
+23:56 Reset Reset NONE  machine
+23:67 Reset Reset BOLD q
+23:68 Reset Reset NONE  quit

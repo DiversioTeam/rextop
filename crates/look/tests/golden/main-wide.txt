@@ -21,7 +21,7 @@
     New screenshots               2.3 GB  ━━╸         changed today
     Dev services                  2.2 GB  ━━╸         running                         Free memory  last 36 hours
     Database 15999                149 MB  ╸           used today
-                                                                                       45 ▇▇▇▇▇▇▇▇▇▇▇▇▆▆▆▆▆▆▅▅▅▄▄▄▄▄▄▅▅▅▃▃▃▃▃▃▃▃▃▂▂▂▂▂▂▂▂▂▁▁▁▁▁▁
+                                                                                       45 ▇▇▇▇▇▇▇▇▇▇▇▇▇▆▆▆▆▆▆▅▅▅▄▄▄▄▄▄▅▅▅▅▃▃▃▃▃▃▃▃▃▂▂▂▂▂▂▂▂▂▁▁▁▁▁▁
                                                                                        30 ████████████████████████████████████████████████████████████
                                                                                        15 ████████████████████████████████████████████████████████████
                                                                                           36h ago                                                  now
@@ -68,7 +68,7 @@ G G .. ....... .......            ... ..  G           ddd ddddd ddddd ddddddd
     ... ...........               ... ..  BBB         ddddddd ddddd
     ... ........                  ... ..  BBB         ddddddd                         .... ......  dddd dd ddddd
     ........ .....                ... ..  B           dddd ddddd
-                                                                                       dd BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB
+                                                                                       dd BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB
                                                                                        dd BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB
                                                                                        dd BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB
                                                                                           ddd ddd                                                  ddd

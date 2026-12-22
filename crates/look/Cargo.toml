@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 ratatui = "0.30.2"
 terminal-colorsaurus = "1"
+unicode-segmentation = "1"
 unicode-width = "0.2.3"
 
 [lints]

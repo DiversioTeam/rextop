@@ -1,0 +1,13 @@
+# rextop only looks. Starting a program needs a reviewed exception, listed in crates/look/src/rules.rs.
+disallowed-methods = [
+    { path = "std::fs::remove_file", reason = "rextop only looks" },
+    { path = "std::fs::remove_dir", reason = "rextop only looks" },
+    { path = "std::fs::remove_dir_all", reason = "rextop only looks" },
+    { path = "std::fs::rename", reason = "rextop only looks" },
+    { path = "std::process::Child::kill", reason = "rextop only looks" },
+    { path = "std::process::Command::new", reason = "needs a reviewed exception" },
+]
+disallowed-macros = [
+    { path = "std::write", reason = "only look draws" },
+    { path = "std::writeln", reason = "only look draws" },
+]

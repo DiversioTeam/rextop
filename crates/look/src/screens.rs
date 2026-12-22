@@ -1,5 +1,7 @@
 //! Where everything goes. The app has no say in it.
 
+use unicode_width::UnicodeWidthStr;
+
 use crate::facts::{Facts, Health, Item, Verdict};
 use crate::keys::{Agent, Page, Row, View, leaves, of_group};
 use crate::paint::{Line, Picture, Tone};
@@ -63,18 +65,17 @@ fn bar(value: u64, longest: u64, cells: u64) -> String {
 }
 
 fn wrap(text: &str, width: usize) -> Vec<String> {
-    let mut lines = vec![String::new()];
+    let (mut lines, mut line) = (vec![], String::new());
     for word in text.split_whitespace() {
-        let last = lines.last_mut().expect("starts with one line");
-        if last.is_empty() {
-            *last = cut(word, width);
-        } else if last.chars().count() + word.chars().count() < width {
-            last.push(' ');
-            last.push_str(word);
-        } else {
-            lines.push(cut(word, width));
+        if !line.is_empty() && line.width() + 1 + word.width() > width {
+            lines.push(std::mem::take(&mut line));
         }
+        if !line.is_empty() {
+            line.push(' ');
+        }
+        line.push_str(&cut(word, width));
     }
+    lines.push(line);
     lines
 }
 
@@ -91,32 +92,35 @@ fn hints(keys: &[Hint], width: usize) -> Line {
 
 fn header(facts: &Facts, width: usize) -> Vec<Line> {
     let (machine, inner) = (&facts.machine, width - 4);
-    let (tone, state) = health(machine.health, &about(machine.free_mb));
-    let mut left = Line::default().bold(Tone::Plain, format!("  {}", machine.name.as_str())).add(tone, "  ● ").bold(tone, state);
-    let known = !matches!(machine.health, Health::LastSeen(_));
+    let (tone, state) = health(machine.memory.health(), &about(machine.memory.free_mb));
+    let mut left =
+        Line::default().bold(Tone::Plain, format!("  {}", cut(machine.name.as_str(), width - 7 - state.width()))).add(tone, "  ● ").bold(tone, state);
+    let known = !matches!(machine.memory.health(), Health::LastSeen(_));
     if known && width >= NARROW {
-        left = left.add(Tone::Dim, format!(" of {}", size(machine.total_mb).trim_end_matches(" GB")));
+        left = left.add(Tone::Dim, format!(" of {}", size(machine.memory.total_mb).trim_end_matches(" GB")));
     }
     let mut right = Line::default();
     for (name, state) in &machine.others {
-        let (tone, words) = health(*state, "");
-        let words = if *state == Health::Fine { String::new() } else { format!(" {}", words.trim_end_matches(",  free")) };
+        let (tone, words) = health(state.health(), "");
+        let words = if state.health() == Health::Fine { String::new() } else { format!(" {}", words.trim_end_matches(",  free")) };
         let next = Line::default().add(Tone::Dim, name.as_str()).add(tone, format!(" ●{words}  "));
         if left.width() + right.width() + next.width() < width {
             right = right.join(next);
         }
     }
-    let cells = |mb: u64| narrow((inner as u64 * mb + machine.total_mb / 2) / machine.total_mb.max(1));
-    let sum = |verdict| of_group(facts, verdict).map(|item| item.mb).sum::<u64>();
-    let taken = cells(machine.total_mb - machine.free_mb.min(machine.total_mb)).min(inner);
-    let finished = cells(sum(Verdict::LikelyFinished)).min(taken);
-    let unsure = cells(sum(Verdict::CantTell)).min(taken - finished);
+    // Rounds the edges, not the parts, so a color never appears without memory behind it.
+    let (total, sum) = (machine.memory.total_mb.max(1), |verdict| of_group(facts, verdict).map(|item| item.mb).sum::<u64>());
+    let edge = |mb: u64| narrow((inner as u64 * mb.min(total) + total / 2) / total);
+    let used = total.saturating_sub(machine.memory.free_mb);
+    let finished = sum(Verdict::LikelyFinished).min(used);
+    let unsure = (finished + sum(Verdict::CantTell)).min(used);
+    let (finished, unsure, taken) = (edge(finished), edge(unsure), edge(used));
     let mut meter = Line::default().add(Tone::Plain, "  ");
-    for (tone, cells) in [(Tone::Done, finished), (Tone::Unsure, unsure), (Tone::Used, taken - finished - unsure), (Tone::Faint, inner - taken)] {
+    for (tone, cells) in [(Tone::Done, finished), (Tone::Unsure, unsure - finished), (Tone::Used, taken - unsure), (Tone::Faint, inner - taken)] {
         meter = meter.add(if known { tone } else { Tone::Faint }, "█".repeat(cells));
     }
     let mut news = String::new();
-    for fact in &machine.news {
+    for fact in machine.news.iter().filter(|_| known) {
         let gap = if news.is_empty() { "" } else { "   ·   " };
         if news.chars().count() + gap.chars().count() + fact.as_str().chars().count() <= inner {
             news = news + gap + fact.as_str();
@@ -142,7 +146,7 @@ fn group_row(view: &View, facts: &Facts, verdict: Verdict, here: bool, width: us
     left.spread(right, width)
 }
 
-fn item_row(view: &View, facts: &Facts, item: &Item, part: bool, here: bool, width: usize) -> Line {
+fn item_row(view: &View, longest: u64, item: &Item, part: bool, here: bool, width: usize) -> Line {
     let (_, tone) = name_and_tone(item.case.verdict);
     let marked = leaves(item).filter(|leaf| view.marks.contains(&leaf.id)).count();
     let mark = if marked == leaves(item).count() {
@@ -167,7 +171,6 @@ fn item_row(view: &View, facts: &Facts, item: &Item, part: bool, here: bool, wid
     let amount = if roomy { format!("{:>10}", size(item.mb)) } else { format!("{:>9}", size(item.mb)) };
     line = if here { line.bold(Tone::Plain, amount) } else { line.add(Tone::Plain, amount) };
     if roomy {
-        let longest = facts.items.iter().map(|item| item.mb).max().unwrap_or(1);
         line = line.add(Tone::Plain, "  ").add(tone, bar(item.mb, longest, BAR)).pad(54).add(Tone::Dim, cut(item.why.as_str(), width - 55));
     }
     line
@@ -213,7 +216,7 @@ fn history(facts: &Facts, width: usize) -> Vec<Line> {
         let step = past.free_mb.iter().max().copied().unwrap_or(1).div_ceil(3000).max(1) * 1000;
         for low in [step * 2, step, 0] {
             let column = |n: usize| {
-                let value = past.free_mb[n * past.free_mb.len() / cells];
+                let value = past.free_mb[n * (past.free_mb.len() - 1) / (cells - 1)];
                 [' ', '▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'][narrow((value.saturating_sub(low) * 8 + step / 2) / step).min(8)]
             };
             out.push(Line::default().add(Tone::Dim, format!("{:>3} ", (low + step) / 1000)).add(Tone::Used, (0..cells).map(column).collect::<String>()));
@@ -265,32 +268,26 @@ fn clean_up(view: &View, facts: &Facts, width: usize, height: usize) -> Vec<Line
     out
 }
 
-fn list(view: &mut View, facts: &Facts, width: usize, height: usize) -> Vec<Line> {
-    let wide = width >= WIDE;
-    view.roomy = wide && height >= 34;
-    let rows = view.rows(facts);
-    view.cursor = view.cursor.min(rows.len() - 1);
-    let list_width = if wide { LIST } else { width };
-    let (mut lines, mut at) = (vec![], 0);
-    for (n, row) in rows.iter().enumerate() {
-        let here = n == view.cursor;
-        if matches!(row, Row::Group(_)) && n > 0 {
-            lines.push(Line::default());
-        }
-        if here {
-            at = lines.len();
-        }
-        let line = match row {
-            Row::Group(verdict) => group_row(view, facts, *verdict, here, list_width),
-            Row::Item(item) => item_row(view, facts, item, false, here, list_width),
-            Row::Part(item) => item_row(view, facts, item, true, here, list_width),
-        }
-        .pad(list_width);
-        lines.push(if here { line.under_cursor() } else { line });
-    }
-    let item = rows[view.cursor].item();
+/// Before the first facts arrive.
+pub(crate) fn first_look(height: usize) -> Picture {
+    let mut lines = vec![Line::default(), Line::default().add(Tone::Dim, "  Looking at this machine")];
+    lines.resize_with(height.max(2), Line::default);
+    Picture(lines)
+}
+
+/// Instead of the list when there is nothing honest to show in it.
+fn empty_list(facts: &Facts, width: usize) -> Option<Vec<Line>> {
+    let text = match facts.machine.memory.health() {
+        Health::LastSeen(_) => "This machine isn't answering. What it held may have changed, so nothing is shown.",
+        _ if facts.items.is_empty() => "Nothing to show. No agents, servers or temp files are holding memory.",
+        _ => return None,
+    };
+    Some(wrap(text, (width - 4).min(60)).into_iter().map(|text| Line::default().add(Tone::Plain, format!("  {text}"))).collect())
+}
+
+fn status(view: &View, facts: &Facts, item: Option<&Item>, width: usize) -> Line {
     let marked = view.marked(facts);
-    let status = if let Some(note) = &view.note {
+    if let Some(note) = &view.note {
         Line::default().add(Tone::Done, format!("  {}", cut(note.as_str(), width - 4)))
     } else if !marked.is_empty() {
         Line::default().bold(Tone::Done, format!("  ✓ {} marked, {}", marked.len(), size(marked.iter().map(|item| item.mb).sum())))
@@ -298,15 +295,47 @@ fn list(view: &mut View, facts: &Facts, width: usize, height: usize) -> Vec<Line
         Line::default().add(Tone::Dim, format!("  {}", item.why.as_str()))
     } else {
         Line::default()
+    }
+}
+
+fn list(view: &mut View, facts: &Facts, width: usize, height: usize) -> Vec<Line> {
+    let wide = width >= WIDE;
+    let mut out = header(facts, width);
+    let room = height.saturating_sub(out.len() + 3).max(1);
+    if let Some(mut body) = empty_list(facts, width) {
+        body.resize_with(room, Line::default);
+        out.extend(body);
+        out.extend([Line::default(), status(view, facts, None, width), hints(&LIST_KEYS[3..], width)]);
+        return out;
+    }
+    let rows = view.rows(facts);
+    let list_width = if wide { LIST } else { width };
+    // Places first, text only for what is on screen.
+    let mut places = vec![];
+    for (n, row) in rows.iter().enumerate() {
+        if matches!(row, Row::Group(_)) && n > 0 {
+            places.push(None);
+        }
+        places.push(Some(n));
+    }
+    let at = places.iter().position(|place| *place == Some(view.index)).unwrap_or(0);
+    let last_top = places.len().saturating_sub(room);
+    view.top = view.top.min(last_top).min(if view.index > 1 { at } else { 0 }).max((at + 1).saturating_sub(room));
+    let longest = facts.items.iter().map(|item| item.mb).max().unwrap_or(1);
+    let draw = |place: &Option<usize>| {
+        let Some(n) = *place else { return Line::default() };
+        let here = n == view.index;
+        let line = match rows[n] {
+            Row::Group(verdict) => group_row(view, facts, verdict, here, list_width),
+            Row::Item(item) => item_row(view, longest, item, false, here, list_width),
+            Row::Part(item) => item_row(view, longest, item, true, here, list_width),
+        }
+        .pad(list_width);
+        if here { line.under_cursor() } else { line }
     };
-    let head = header(facts, width);
-    let room = height.saturating_sub(head.len() + 3).max(1);
-    let last_top = lines.len().saturating_sub(room);
-    view.top = view.top.min(last_top).min(if view.cursor > 1 { at } else { 0 }).max((at + 1).saturating_sub(room));
-    let hidden = lines.len().saturating_sub(view.top + room);
-    let more = if hidden > 0 { Line::default().add(Tone::Dim, format!("  ↓ {hidden} more")) } else { Line::default() };
-    let mut body: Vec<Line> = lines.into_iter().skip(view.top).take(room).collect();
+    let mut body: Vec<Line> = places.iter().skip(view.top).take(room).map(draw).collect();
     body.resize_with(room, Line::default);
+    let item = rows[view.index].item();
     if wide {
         let side_width = width - LIST - 6;
         let mut side = item.map_or_else(|| history(facts, side_width), |item| detail(item, side_width));
@@ -317,17 +346,26 @@ fn list(view: &mut View, facts: &Facts, width: usize, height: usize) -> Vec<Line
         side.resize_with(room, Line::default);
         body = body.into_iter().zip(side).map(|(left, right)| left.pad(LIST).add(Tone::Plain, "    ").join(right)).collect();
     }
-    [head, body, vec![more, status, hints(&LIST_KEYS, width)]].concat()
+    out.extend(body);
+    out.extend([more(places.len().saturating_sub(view.top + room)), status(view, facts, item, width), hints(&LIST_KEYS, width)]);
+    out
 }
 
-fn page(facts: &Facts, view: &View, title: (&str, Tone), body: Vec<Line>, keys: &[Hint], size: (usize, usize)) -> Vec<Line> {
+fn more(hidden: usize) -> Line {
+    if hidden > 0 { Line::default().add(Tone::Dim, format!("  ↓ {hidden} more")) } else { Line::default() }
+}
+
+fn page(facts: &Facts, view: &mut View, title: (&str, Tone), body: Vec<Line>, keys: &[Hint], size: (usize, usize)) -> Vec<Line> {
     let (width, height) = size;
-    let heading = Line::default().add(Tone::Dim, format!("  {}  ", facts.machine.name.as_str())).bold(title.1, title.0);
+    let name = cut(facts.machine.name.as_str(), width.saturating_sub(6 + title.0.width()));
+    let heading = Line::default().add(Tone::Dim, format!("  {name}  ")).bold(title.1, title.0);
     let mut out = vec![Line::default(), heading, Line::default()];
-    out.extend(body.into_iter().map(|line| Line::default().add(Tone::Plain, "  ").join(line)));
-    out.resize_with(height.saturating_sub(2), Line::default);
-    let note = view.note.as_ref().map_or("", |note| note.as_str());
-    out.push(Line::default().add(Tone::Done, format!("  {}", cut(note, width - 4))));
+    let room = height - out.len() - 2;
+    view.scroll = view.scroll.min(body.len().saturating_sub(room));
+    let hidden = body.len().saturating_sub(view.scroll + room);
+    out.extend(body.into_iter().skip(view.scroll).take(room).map(|line| Line::default().add(Tone::Plain, "  ").join(line)));
+    out.resize_with(height - 2, Line::default);
+    out.push(view.note.as_ref().map_or_else(|| more(hidden), |note| Line::default().add(Tone::Done, format!("  {}", cut(note.as_str(), width - 4)))));
     out.push(hints(keys, width));
     out
 }
@@ -336,9 +374,11 @@ impl View {
     /// Draws the current page. Fits any size from 38 by 20.
     pub fn draw(&mut self, facts: &Facts, width: usize, height: usize) -> Picture {
         let (width, height) = (width.max(38), height.max(20));
+        self.roomy = width >= WIDE && height >= 34;
+        self.sync(facts);
         let inner = (width - 4).min(90);
         let item = self.current(facts).and_then(Row::item);
-        let lines = match (self.page, item) {
+        let lines = match (&self.page, item) {
             (Page::Detail, Some(item)) => {
                 let marked = leaves(item).all(|leaf| self.marks.contains(&leaf.id));
                 let (name, tone) = name_and_tone(item.case.verdict);
@@ -347,7 +387,10 @@ impl View {
                 page(facts, self, (&title, tone), detail(item, inner), &keys, (width, height))
             }
             (Page::History, _) => page(facts, self, ("History", Tone::Plain), history(facts, inner), &[("esc", "back")], (width, height)),
-            (Page::CleanUp { .. }, _) => page(facts, self, ("Clean up", Tone::Done), clean_up(self, facts, inner, height), &[("esc", "back")], (width, height)),
+            (Page::CleanUp(_), _) => {
+                let body = clean_up(self, facts, inner, height);
+                page(facts, self, ("Clean up", Tone::Done), body, &[("esc", "back")], (width, height))
+            }
             _ => list(self, facts, width, height),
         };
         Picture(lines)

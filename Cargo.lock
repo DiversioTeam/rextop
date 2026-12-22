@@ -597,6 +597,7 @@ version = "0.1.0"
 dependencies = [
  "ratatui",
  "terminal-colorsaurus",
+ "unicode-segmentation",
  "unicode-width",
 ]
 

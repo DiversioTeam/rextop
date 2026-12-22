@@ -27,7 +27,7 @@
 
   .....  G GG GG GGGG dd dddd                                         dddddd G
 
-  GGGGGGAAAAAAAAAAAAAAAABBBBBBBBBBBBBBBBBBffffffffffffffffffffffffffffffffffff
+  GGGGGGAAAAAAAAAAAAAAABBBBBBBBBBBBBBBBBBBffffffffffffffffffffffffffffffffffff
 
   dddd dd ddddd dd dddddddd   d   dddddddd dd ddddd dddd ddd
 

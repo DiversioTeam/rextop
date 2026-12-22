@@ -2,11 +2,22 @@
 
 use std::fs;
 use std::path::Path;
+use std::sync::mpsc::channel;
+use std::thread;
+use std::time::{Duration, Instant};
 
-use crate::facts::{Facts, Health};
+use ratatui::Terminal;
+use ratatui::backend::TestBackend;
+use ratatui::buffer::Buffer;
+use ratatui::layout::Rect;
+
+use crate::facts::{Case, Facts, Health, Id, Item, Memory};
 use crate::keys::{Key, View};
 use crate::paint::{Picture, Theme, Tone};
+use crate::run::{News, drive};
 use crate::sample_for_tests::facts;
+use crate::words::BANNED;
+use crate::{Agent, Ask, Fact, Name, Scope, Why, words};
 
 const SIZES: [(usize, usize); 12] =
     [(38, 20), (45, 24), (45, 40), (59, 24), (60, 20), (79, 24), (80, 24), (100, 30), (119, 40), (120, 30), (160, 45), (200, 60)];
@@ -31,11 +42,24 @@ fn every_picture(facts: &Facts, mut check: impl FnMut(&Picture, usize, usize, &s
 }
 
 fn in_every_health() -> impl Iterator<Item = Facts> {
-    [Health::Fine, Health::Tight, Health::Low, Health::LastSeen(125)].into_iter().map(|health| {
+    let states = [(30_000, 0, Health::Fine), (8_000, 0, Health::Tight), (1_000, 0, Health::Low), (30_000, 125, Health::LastSeen(125))];
+    states.into_iter().map(|(free_mb, minutes_old, health)| {
         let mut facts = facts();
-        facts.machine.health = health;
+        facts.machine.memory = Memory { free_mb, minutes_old, ..facts.machine.memory };
+        assert_eq!(facts.machine.memory.health(), health);
         facts
     })
+}
+
+fn at(facts: &Facts, width: usize, height: usize, keys: &[Key]) -> (View, Picture) {
+    let mut view = View::default();
+    view.draw(facts, width, height);
+    for key in keys {
+        view.press(*key, facts);
+        view.draw(facts, width, height);
+    }
+    let picture = view.draw(facts, width, height);
+    (view, picture)
 }
 
 #[test]
@@ -54,7 +78,7 @@ fn everything_fits_at_every_size() {
 fn no_boxes_no_dividers_no_checkboxes() {
     every_picture(&facts(), |picture, width, height, step| {
         for c in picture.text().chars() {
-            let fine = c == '\n' || c == ' ' || (c.is_ascii_graphic() && !"[]|{}<>#=*_~\\^".contains(c)) || GLYPHS.contains(c);
+            let fine = c == '\n' || c == ' ' || (c.is_ascii_graphic() && !BANNED.contains(c) && c != '{') || GLYPHS.contains(c);
             assert!(fine, "{c:?} at {width}x{height} {step}");
         }
         assert!(!picture.text().contains("---"));
@@ -87,7 +111,7 @@ fn red_only_means_out_of_memory() {
     for facts in in_every_health() {
         every_picture(&facts, |picture, _, _, step| {
             let red = picture.0.iter().flat_map(|line| &line.0).any(|part| part.tone == Tone::Bad);
-            assert!(!red || facts.machine.health == Health::Low, "{step}");
+            assert!(!red || facts.machine.memory.health() == Health::Low, "{step}");
         });
     }
 }
@@ -99,26 +123,115 @@ fn color_is_never_the_only_sign() {
     for word in ["Likely finished", "Can't tell", "In use", "free"] {
         assert!(text.contains(word), "{word}");
     }
-    for (health, word) in [(Health::Tight, "Tight"), (Health::Low, "Low"), (Health::LastSeen(5), "Last seen 5m ago")] {
-        let mut facts = facts();
-        facts.machine.health = health;
+    for (facts, word) in in_every_health().zip(["free", "Tight", "Low", "Last seen 2h ago"]) {
         assert!(view.draw(&facts, 80, 24).text().contains(word), "{word}");
-        facts.machine.health = Health::Fine;
-        facts.machine.others[0].1 = health;
-        assert!(view.draw(&facts, 80, 24).text().contains(word), "other machine: {word}");
+        let mut other = self::facts();
+        other.machine.others[0].1 = facts.machine.memory;
+        assert!(view.draw(&other, 80, 24).text().contains(word), "other machine: {word}");
     }
 }
 
 #[test]
 fn an_old_reading_makes_no_claims() {
+    let old = in_every_health().last().expect("old");
+    every_picture(&old, |picture, width, height, step| {
+        if picture.text().contains("History") || (width >= 120 && picture.text().contains("Free memory")) {
+            return; // History is about the past and says so.
+        }
+        for claim in ["GB", "MB", "%", "Likely", "Claude"] {
+            assert!(!picture.text().contains(claim), "{claim} at {width}x{height} {step}");
+        }
+        assert!(!picture.0[3].0.iter().any(|part| matches!(part.tone, Tone::Done | Tone::Unsure | Tone::Used)), "the bar has colors");
+    });
+}
+
+#[test]
+fn a_clean_up_never_grows_or_outlives_its_reading() {
+    let now = facts();
+    let (mut view, _) = at(&now, 80, 24, &[Key::Space, Key::Char('c')]);
+    let mut without = facts();
+    let picked = without.items.remove(0).id;
+    assert_eq!(view.clone().press(Key::Char('1'), &now), Some(Ask::Start(Agent::Claude, Scope::Items(vec![picked]))));
+    assert_eq!(view.clone().press(Key::Char('1'), &without), None, "the item is gone, so nothing may start");
+    assert!(view.draw(&without, 80, 24).text().contains("already gone"));
+    let old = in_every_health().last().expect("old");
+    let (mut view, _) = at(&now, 80, 24, &[Key::Char('c')]);
+    assert_eq!(view.press(Key::Char('1'), &old), None, "old facts may not start a clean-up");
+}
+
+#[test]
+fn the_cursor_stays_on_its_item_and_rows_stay_put() {
     let mut facts = facts();
-    facts.machine.health = Health::LastSeen(14);
-    let mut view = View::default();
-    view.press(Key::Char('c'), &facts);
-    let picture = view.draw(&facts, 80, 24);
-    assert!(!picture.text().contains("29.9"), "shows an old number as if it were current");
-    assert!(!picture.text().contains("Claude"), "offers a clean-up from old data");
-    assert!(picture.0[3].0.iter().all(|part| matches!(part.tone, Tone::Plain | Tone::Faint)), "bar still has colors");
+    let (mut view, before) = at(&facts, 80, 24, &[Key::Down]);
+    facts.items[1].mb = 9_000; // Now larger than the one above it.
+    let facts = Facts::new(facts.machine, facts.items, facts.history);
+    let after = view.draw(&facts, 80, 24);
+    let row = |picture: &Picture| picture.text().lines().position(|line| line.contains("browser drivers"));
+    assert_eq!(row(&before), row(&after), "the row moved");
+    assert!(after.text().lines().any(|line| line.starts_with('▌') && line.contains("browser drivers")));
+    view.settle();
+    assert!(row(&view.draw(&facts, 80, 24)) < row(&before), "sorted again once nobody is typing");
+}
+
+#[test]
+fn what_you_would_lose_can_always_be_read() {
+    for (width, height) in SIZES {
+        let (mut view, picture) = at(&facts(), width, height, &[Key::Down, Key::Enter]);
+        let mut seen = picture.text();
+        for _ in 0..20 {
+            assert!(seen.contains("Get it back") || view.draw(&facts(), width, height).text().contains('↓'), "{width}x{height} hides text without saying so");
+            view.press(Key::Down, &facts());
+            seen += &view.draw(&facts(), width, height).text();
+        }
+        assert!(seen.contains("You lose") && seen.contains("Get it back"), "{width}x{height}");
+    }
+}
+
+#[test]
+fn one_part_in_use_makes_the_group_in_use() {
+    let text = || words!(Fact, "Something");
+    let used = Item::new(Id(1), words!(Name, "Busy"), 10, words!(Why, "open now"), text(), Case::in_use(text(), text(), text()));
+    let group = Item::group(Id(2), words!(Name, "Group"), words!(Why, "mixed"), text(), Case::likely_finished(text(), text(), text()), vec![used]);
+    assert_eq!(group.case.verdict, crate::Verdict::InUse);
+}
+
+#[test]
+fn strange_names_are_harmless() {
+    for name in ["❤️❤️❤️❤️❤️❤️❤️❤️❤️❤️❤️❤️", "\x1b[31mred", "[x] marked", "日本語の長い名前がここに入りますよね", "e\u{301}e\u{301}", "", "👨‍👩‍👧‍👦👨‍👩‍👧‍👦 family", "┌──┐"]
+    {
+        let mut facts = facts();
+        facts.items[0].name = Name::fit(name);
+        facts.machine.name = Name::fit(name);
+        every_picture(&facts, |picture, width, _, step| {
+            assert!(picture.0.iter().all(|line| line.width() <= width), "{name:?} {step}");
+            assert!(!picture.text().contains(['\x1b', '[', '┌']), "{name:?}");
+        });
+    }
+}
+
+#[test]
+fn an_empty_machine_says_so() {
+    let mut facts = facts();
+    facts.items.clear();
+    every_picture(&facts, |picture, _, _, _| assert!(!picture.text().contains("Likely finished")));
+    assert!(at(&facts, 80, 24, &[]).1.text().contains("Nothing to show"));
+}
+
+#[test]
+fn only_these_keys_do_anything() {
+    let facts = facts();
+    for page in [vec![], vec![Key::Enter], vec![Key::Char('c')], vec![Key::Char('h')]] {
+        for c in ('!'..='~').filter(|c| !"qchg123b".contains(*c)) {
+            let (mut view, before) = at(&facts, 80, 24, &page);
+            assert_eq!(view.press(Key::Char(c), &facts), None, "{c}");
+            assert_eq!(view.draw(&facts, 80, 24).text(), before.text(), "{c}");
+        }
+    }
+}
+
+#[test]
+fn text_limits_are_the_approved_ones() {
+    assert_eq!((Name::LIMIT, Why::LIMIT, Fact::LIMIT), (22, 24, 76));
 }
 
 #[test]
@@ -150,36 +263,133 @@ fn text_is_easy_to_read_on_both_backgrounds() {
     }
 }
 
-#[test]
-fn only_paint_knows_colors_and_only_look_draws() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    for file in fs::read_dir(root.join("src")).expect("src").map(|entry| entry.expect("file").path()) {
-        let text = fs::read_to_string(&file).expect("readable").replace("KeyModifiers", "");
-        let name = file.file_name().expect("name").to_string_lossy().into_owned();
-        if !["paint.rs", "rules.rs"].contains(&name.as_str()) {
-            for word in ["Color", "Style", "Modifier", "\\x1b"] {
-                assert!(!text.contains(word), "{name} mentions {word}");
+fn sources() -> Vec<(String, String)> {
+    let mut found = vec![];
+    let mut folders = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("..")];
+    while let Some(folder) = folders.pop() {
+        for path in fs::read_dir(folder).expect("folder").map(|entry| entry.expect("entry").path()) {
+            if path.is_dir() {
+                folders.push(path);
+            } else if path.extension().is_some_and(|kind| kind == "rs") && !path.ends_with("rules.rs") {
+                let text = fs::read_to_string(&path).expect("readable");
+                found.push((path.display().to_string(), text));
             }
         }
     }
-    for entry in fs::read_dir(root.join("..")).expect("crates").map(|entry| entry.expect("folder").path()) {
-        if entry.ends_with("look") {
-            continue;
-        }
-        let manifest = fs::read_to_string(entry.join("Cargo.toml")).expect("manifest");
-        for drawing in ["ratatui", "crossterm", "termion", "colored", "owo-colors", "anstyle", "console"] {
-            assert!(!manifest.contains(drawing), "{} may not depend on {drawing}", entry.display());
-        }
-    }
+    found
 }
 
-fn compare_with_approved(name: &str, now: &str) {
-    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden").join(format!("{name}.txt"));
-    if std::env::var_os("REXTOP_APPROVE_LOOK").is_some() {
-        fs::write(&file, now).expect("writable");
+#[test]
+fn only_paint_knows_colors_and_only_look_draws() {
+    for (file, text) in sources() {
+        let text = text.replace("KeyModifiers", "");
+        if !file.ends_with("paint.rs") {
+            for word in ["Color", "Style", "Modifier", "\\x1b", "\\u{1b}", "render_widget", "widgets"] {
+                assert!(!text.contains(word), "{file} mentions {word}");
+            }
+        }
+        if !file.contains("/look/") {
+            for word in ["stdout", "stderr", "/dev/tty"] {
+                assert!(!text.contains(word), "{file} mentions {word}");
+            }
+        }
+        // Each exception to a lint is listed here, so adding one is a visible decision.
+        assert!(!text.contains("allow(") && !text.contains("expect("), "{file} switches a check off");
     }
-    let approved = fs::read_to_string(&file).unwrap_or_default();
-    assert!(now == approved, "{name} no longer looks as approved.\n\nNow:\n{now}\nApproved:\n{approved}");
+    let manifest = include_str!("../../rextop/Cargo.toml");
+    let needs: Vec<&str> = manifest
+        .split("[dependencies]")
+        .nth(1)
+        .expect("list")
+        .lines()
+        .take_while(|line| !line.starts_with("[lints"))
+        .filter(|line| line.contains('='))
+        .collect();
+    assert_eq!(needs, ["look = { path = \"../look\" }"], "a new dependency of rextop has to be added here too");
+}
+
+/// Everything above looks at meanings. This looks at the cells the terminal gets.
+#[test]
+fn painted_exactly_as_approved() {
+    let (_, picture) = at(&facts(), 80, 24, &[Key::Down, Key::Space]);
+    let mut now = String::new();
+    for theme in [Theme::Dark, Theme::Light, Theme::None] {
+        let mut buffer = Buffer::empty(Rect::new(0, 0, 80, 24));
+        picture.paint(theme, &mut buffer);
+        now += &format!("=== {theme:?} ===\n");
+        for y in 0..24 {
+            let mut last = None;
+            for x in 0..80 {
+                let cell = &buffer[(x, y)];
+                let style = (cell.fg, cell.bg, cell.modifier);
+                if last != Some(style) {
+                    now += &format!("\n{y}:{x} {:?} {:?} {:?} ", cell.fg, cell.bg, cell.modifier);
+                    last = Some(style);
+                }
+                now += cell.symbol();
+            }
+        }
+        now += "\n";
+    }
+    let now: Vec<&str> = now.lines().map(str::trim_end).collect();
+    compare_with_approved(&[("painted", now.join("\n") + "\n")]);
+    assert_eq!(crate::run::theme(Some("1".as_ref())), Theme::None, "NO_COLOR");
+}
+
+/// A machine nobody has: 10,000 things, and collecting never finishes again.
+#[test]
+fn fast_even_when_collecting_is_slow() {
+    let mut big = facts();
+    let one = big.items[0].clone();
+    big.items = (0..10_000).map(|n| Item { id: Id(n), ..one.clone() }).collect();
+    let (send, news) = channel();
+    let (asks, _asked) = channel();
+    send.send(News::Facts(Box::new(big.clone()))).expect("open");
+    let keys = send;
+    let typing = thread::spawn(move || {
+        for _ in 0..200 {
+            thread::sleep(Duration::from_millis(5));
+            keys.send(News::Key(Key::Down)).expect("open");
+        }
+        // The same facts again must not cause a draw.
+        for _ in 0..50 {
+            keys.send(News::Facts(Box::new(big.clone()))).expect("open");
+            thread::sleep(Duration::from_millis(5));
+        }
+    });
+    let mut terminal = Terminal::new(TestBackend::new(200, 60)).expect("terminal");
+    let (mut slowest, mut began) = (Duration::ZERO, Instant::now());
+    let draws = drive(&mut terminal, Theme::Dark, &news, &asks, |begin| {
+        if begin {
+            began = Instant::now();
+        } else {
+            slowest = slowest.max(began.elapsed());
+        }
+        Ok(())
+    });
+    typing.join().expect("typed");
+    let draws = draws.expect("drew");
+    assert!((2..=202).contains(&draws), "drew {draws} times for 200 keys and one set of facts");
+    let limit = if cfg!(debug_assertions) { 250 } else { 16 };
+    assert!(slowest < Duration::from_millis(limit), "slowest draw took {slowest:?}");
+}
+
+/// Every page is compared before failing, so one change can't hide another.
+fn compare_with_approved(pages: &[(&str, String)]) {
+    let approving = std::env::var_os("REXTOP_APPROVE_LOOK").is_some();
+    let mut different = String::new();
+    for (name, now) in pages {
+        let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden").join(format!("{name}.txt"));
+        let approved = fs::read_to_string(&file).unwrap_or_default();
+        if approving {
+            fs::write(&file, now).expect("writable");
+        }
+        if *now != approved {
+            different += &format!("{name} no longer looks as approved.\n\nNow:\n{now}\nApproved:\n{approved}\n");
+        }
+    }
+    assert!(!approving, "saved as the approved look. Show the owner, then run ./check");
+    assert!(different.is_empty(), "{different}");
 }
 
 #[test]
@@ -191,7 +401,7 @@ fn exactly_the_approved_colors() {
         }
         now += &format!("{theme:?} cursor {}\n", theme.cursor().map_or("reversed".to_owned(), |rgb| format!("{rgb:06x}")));
     }
-    compare_with_approved("palette", &now);
+    compare_with_approved(&[("palette", now)]);
 }
 
 /// The approved look, character by character, with the meaning of every color under it.
@@ -210,6 +420,7 @@ fn looks_exactly_as_approved() {
         ("history-phone", 45, 24, &[Char('h')]),
     ];
     let facts = facts();
+    let mut drawn = vec![];
     for (name, width, height, keys) in pages {
         let mut view = View::default();
         view.draw(&facts, width, height);
@@ -219,6 +430,7 @@ fn looks_exactly_as_approved() {
         }
         let picture = view.draw(&facts, width, height);
         let now = format!("{}\n\n=== colors ===\n{}\n", picture.text(), picture.tones());
-        compare_with_approved(name, &now);
+        drawn.push((name, now));
     }
+    compare_with_approved(&drawn);
 }

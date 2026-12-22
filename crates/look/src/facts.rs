@@ -24,7 +24,7 @@ pub enum Verdict {
 /// ```compile_fail
 /// fn cheat(case: &mut look::Case) { case.verdict = look::Verdict::LikelyFinished; }
 /// ```
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Case {
     pub(crate) verdict: Verdict,
     pub(crate) finished: Vec<Fact>,
@@ -84,7 +84,7 @@ impl Case {
 pub struct Id(pub u64);
 
 /// One thing that holds memory.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Item {
     pub(crate) id: Id,
     pub(crate) name: Name,
@@ -103,9 +103,10 @@ impl Item {
         Self { id, name, mb, why, what, case, tab: None, parts: vec![] }
     }
 
-    /// Several alike items on one row. The size is their sum, so it can't disagree.
+    /// Several alike items on one row. The size is their sum, and one part in use makes the whole row in use.
     #[must_use]
-    pub fn group(id: Id, name: Name, why: Why, what: Fact, case: Case, mut parts: Vec<Self>) -> Self {
+    pub fn group(id: Id, name: Name, why: Why, what: Fact, mut case: Case, mut parts: Vec<Self>) -> Self {
+        case.verdict = parts.iter().map(|part| part.case.verdict).fold(case.verdict, Ord::max);
         parts.sort_by_key(|part| std::cmp::Reverse(part.mb));
         let mb = parts.iter().map(|part| part.mb).sum();
         Self { id, name, mb, why, what, case, tab: None, parts }
@@ -119,38 +120,58 @@ impl Item {
     }
 }
 
-/// The state of a machine.
+/// The state of a machine. Worked out here, so the app can't raise a false alarm.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Health {
-    /// Enough memory.
+pub(crate) enum Health {
     Fine,
-    /// Getting full.
     Tight,
-    /// Programs are waiting for memory.
     Low,
     /// Not heard from for this many minutes. Nothing else is claimed then.
     LastSeen(u64),
 }
 
+/// One reading of a machine's memory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Memory {
+    /// All of it.
+    pub total_mb: u64,
+    /// What programs can still get.
+    pub free_mb: u64,
+    /// Programs are waiting for memory right now.
+    pub waiting: bool,
+    /// How old this reading is.
+    pub minutes_old: u64,
+}
+
+impl Memory {
+    pub(crate) const fn health(&self) -> Health {
+        if self.minutes_old >= 2 {
+            Health::LastSeen(self.minutes_old)
+        } else if self.waiting || self.free_mb * 100 < self.total_mb * 5 {
+            Health::Low
+        } else if self.free_mb * 100 < self.total_mb * 15 {
+            Health::Tight
+        } else {
+            Health::Fine
+        }
+    }
+}
+
 /// The machine on screen.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Machine {
     /// Its name.
     pub name: Name,
-    /// Its state.
-    pub health: Health,
-    /// All its memory.
-    pub total_mb: u64,
-    /// Memory programs can still get.
-    pub free_mb: u64,
+    /// Its memory.
+    pub memory: Memory,
     /// One or two things worth knowing, most important first.
     pub news: Vec<Fact>,
     /// The other machines.
-    pub others: Vec<(Name, Health)>,
+    pub others: Vec<(Name, Memory)>,
 }
 
 /// Memory over time.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct History {
     /// How many hours `free_mb` covers.
     pub hours: u64,
@@ -163,7 +184,7 @@ pub struct History {
 }
 
 /// Everything the screens need.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Facts {
     pub(crate) machine: Machine,
     pub(crate) items: Vec<Item>,

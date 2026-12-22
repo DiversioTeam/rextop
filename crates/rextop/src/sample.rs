@@ -1,6 +1,6 @@
 //! Invented data, until the real collectors exist.
 
-use look::{Case, Facts, Health, History, Id, Item, Machine, words};
+use look::{Case, Facts, History, Id, Item, Machine, Memory, words};
 
 fn items() -> Vec<Item> {
     vec![
@@ -399,11 +399,9 @@ fn items() -> Vec<Item> {
 pub fn facts() -> Facts {
     let machine = Machine {
         name: words!(Name, "atlas"),
-        health: Health::Fine,
-        total_mb: 62_500,
-        free_mb: 29_900,
+        memory: Memory { total_mb: 62_500, free_mb: 29_900, waiting: false, minutes_old: 0 },
         news: vec![words!(Fact, "Swap is full, no pressure"), words!(Fact, "Reviewer is using 444% CPU")],
-        others: vec![(words!(Name, "studio"), Health::Fine)],
+        others: vec![(words!(Name, "studio"), Memory { total_mb: 64_000, free_mb: 41_000, waiting: false, minutes_old: 0 })],
     };
     let history = History {
         hours: 36,
