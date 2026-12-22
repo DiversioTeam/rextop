@@ -17,6 +17,7 @@ program hands it facts, so it can't pick a color, a place, a key or an order.
 | Never claim more than we know | "Likely finished" and "in use" can't be built without a reason, or "can't tell" without the unknown |
 | Grouped by evidence, then size | `Facts::new` sorts; the app can't |
 | An old reading makes no claims | Test: no numbers, no colors in the bar and no clean-up |
+| Old facts say how old they are | Test: the age grows by the wall clock, also after a laptop slept |
 | It only looks | `Ask` has no "stop" and no "delete" |
 | Six keys on the main screen | The array has six places |
 | Works from 38 by 20 up | Test: every page at 12 sizes |
