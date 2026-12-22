@@ -1,6 +1,7 @@
 //! Reads the owner's programs, and which Rex tab each one came from.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::{Duration, Instant};
 
 use look::Memory;
 use sysinfo::{MemoryRefreshKind, Pid, ProcessRefreshKind, ProcessesToUpdate, RefreshKind, System, UpdateKind, get_current_pid};
@@ -8,15 +9,18 @@ use sysinfo::{MemoryRefreshKind, Pid, ProcessRefreshKind, ProcessesToUpdate, Ref
 use crate::command;
 use crate::reading::{Process, units};
 
-/// Below this the exact number isn't worth asking for.
-#[cfg(target_os = "linux")]
-const SMALL_KB: u64 = 20_000;
+/// On Linux this looks at every open file of every program.
+const NETWORK_EVERY: Duration = Duration::from_secs(60);
+
+type Network = (BTreeMap<u32, BTreeSet<u16>>, BTreeSet<u32>);
 
 /// Keeps what is needed between two readings.
 pub struct Processes {
     system: System,
     /// The tab of each program, by number and start. A program can't change where it came from.
     tabs: BTreeMap<(u32, u64), Option<String>>,
+    /// Who listens on what, and who has someone connected.
+    network: Option<(Instant, Network)>,
 }
 
 impl Processes {
@@ -26,19 +30,17 @@ impl Processes {
     /// When this system can't be read at all.
     pub fn new() -> std::io::Result<Self> {
         let system = System::new_with_specifics(RefreshKind::nothing().with_memory(MemoryRefreshKind::everything())).map_err(std::io::Error::other)?;
-        Ok(Self { system, tabs: BTreeMap::new() })
+        Ok(Self { system, tabs: BTreeMap::new(), network: None })
     }
 }
 
-/// On Linux, what only this program uses plus its share of the rest. macOS keeps that number itself.
+/// On Linux, what this program made itself, in memory and in swap. Exact shares of shared memory exist too, but asking for
+/// them takes seconds with a large browser open. macOS keeps this number itself.
 #[cfg(target_os = "linux")]
 fn own_kb(pid: u32, kb: u64) -> u64 {
-    if kb < SMALL_KB {
-        return kb;
-    }
-    let text = std::fs::read_to_string(format!("/proc/{pid}/smaps_rollup")).unwrap_or_default();
+    let text = std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap_or_default();
     let of = |key| text.lines().find_map(|line| line.strip_prefix(key)?.trim().strip_suffix(" kB")?.trim().parse::<u64>().ok());
-    of("Pss:").map_or(kb, |own| own + of("SwapPss:").unwrap_or(0))
+    of("RssAnon:").map_or(kb, |own| own + of("VmSwap:").unwrap_or(0))
 }
 
 #[cfg(target_os = "macos")]
@@ -108,7 +110,7 @@ const fn waiting() -> bool {
 }
 
 #[cfg(not(target_os = "freebsd"))]
-fn network() -> (BTreeMap<u32, BTreeSet<u16>>, BTreeSet<u32>) {
+fn network() -> Network {
     use netstat2::{AddressFamilyFlags, ProtocolFlags, ProtocolSocketInfo, TcpState, get_sockets_info};
     let sockets = get_sockets_info(AddressFamilyFlags::all(), ProtocolFlags::TCP).unwrap_or_default();
     let mut listening = BTreeMap::<u32, BTreeSet<u16>>::new();
@@ -128,7 +130,7 @@ fn network() -> (BTreeMap<u32, BTreeSet<u16>>, BTreeSet<u32>) {
 }
 
 #[cfg(target_os = "freebsd")]
-const fn network() -> (BTreeMap<u32, BTreeSet<u16>>, BTreeSet<u32>) {
+const fn network() -> Network {
     (BTreeMap::new(), BTreeSet::new())
 }
 
@@ -166,7 +168,10 @@ impl Processes {
         }
         let alive: BTreeSet<_> = mine.iter().map(|process| key(process)).collect();
         self.tabs.retain(|key, _| alive.contains(key));
-        let (listening, connected) = network();
+        if self.network.as_ref().is_none_or(|(when, _)| when.elapsed() >= NETWORK_EVERY) {
+            self.network = Some((Instant::now(), network()));
+        }
+        let (listening, connected) = self.network.as_ref().map(|(_, network)| network.clone()).unwrap_or_default();
         let read = |process: &&sysinfo::Process| {
             let pid = process.pid().as_u32();
             let words: Vec<_> = process.cmd().iter().map(|word| word.to_string_lossy()).collect();

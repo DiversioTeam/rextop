@@ -112,6 +112,12 @@ impl Item {
         Self { id, name, mb, why, what, case, tab: None, parts }
     }
 
+    /// Its name.
+    #[must_use]
+    pub const fn name(&self) -> &Name {
+        &self.name
+    }
+
     /// Its ID.
     #[must_use]
     pub const fn id(&self) -> Id {
@@ -234,10 +240,9 @@ pub struct Facts {
 }
 
 impl Facts {
-    /// The names and sizes of everything that isn't a group, to compare with later.
-    pub fn named_sizes(&self) -> impl Iterator<Item = (String, u64)> {
-        let single = |item: &Item| if item.parts.is_empty() { vec![item.clone()] } else { item.parts.clone() };
-        self.items.iter().flat_map(single).map(|item| (item.name.as_str().to_owned(), item.mb))
+    /// Everything that isn't a group.
+    pub fn singles(&self) -> impl Iterator<Item = &Item> {
+        self.items.iter().flat_map(|item| if item.parts.is_empty() { std::slice::from_ref(item) } else { &item.parts })
     }
 
     /// The items, in the order they are shown.

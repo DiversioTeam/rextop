@@ -78,6 +78,8 @@ pub struct Temp {
     pub kb: u64,
     /// The last change, in seconds since 1970.
     pub changed: i64,
+    /// Nobody changed any of them for a long time.
+    pub old: bool,
     /// A program has one open or works in it.
     pub open: bool,
 }
@@ -99,6 +101,6 @@ pub struct Reading {
     pub rex_started: i64,
     /// Rex's open terminals, by ID. `None` when Rex didn't answer: then nothing may be called closed.
     pub tabs: Option<BTreeMap<String, Tab>>,
-    /// Only what is held in memory.
-    pub temp: Vec<Temp>,
+    /// Only what is held in memory. `None` while we are still looking.
+    pub temp: Option<Vec<Temp>>,
 }

@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use look::{Reply, Scope, words};
-use rextop::collect::Collector;
+use rextop::collect::{Collector, MEMORY_EVERY};
 use rextop::sample;
 
 const HELP: &str = "rextop shows what your coding agents left behind in memory, and what you can let go.
@@ -19,8 +19,10 @@ fn main() -> std::io::Result<()> {
     match std::env::args().nth(1).as_deref() {
         None => {
             let mut collector = Collector::new()?;
-            let latest = collector.latest();
-            look::run(Duration::from_secs(15), move || collector.collect(), move |ask| latest.answer(&ask))
+            let (latest, listeners) = (collector.latest(), collector.listeners());
+            let result = look::run(MEMORY_EVERY, move || collector.collect(), move |ask| latest.answer(&ask));
+            listeners.end();
+            result
         }
         Some("--sample") => {
             let reply = |_| Reply { note: words!(Fact, "This is sample data, so nothing happens"), copy: None };
@@ -29,7 +31,7 @@ fn main() -> std::io::Result<()> {
         Some("--brief") => {
             let mut collector = Collector::new()?;
             std::thread::sleep(Duration::from_secs(1));
-            collector.collect();
+            collector.complete();
             look::print(&collector.latest().brief(&Scope::WholeMachine).unwrap_or_default())
         }
         Some("--version" | "-V") => look::print(env!("CARGO_PKG_VERSION")),

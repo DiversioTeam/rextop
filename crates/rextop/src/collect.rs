@@ -1,7 +1,8 @@
 //! Puts one reading together, and answers what the owner asks for.
 
 use std::fs;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use look::{Ask, Facts, Reply, Scope, words};
@@ -9,19 +10,27 @@ use look::{Ask, Facts, Reply, Scope, words};
 use crate::brief::brief;
 use crate::command::Rex;
 use crate::history::{Past, folder};
-use crate::judge::{Judged, Source, judge};
+use crate::judge::{Judged, Source, UNTOUCHED, judge};
 use crate::processes::Processes;
-use crate::reading::{Reading, Temp};
-use crate::{rex, temp};
+use crate::reading::{Process, Reading, Temp};
+use crate::rex::{Listeners, Tabs};
+use crate::{sessions, temp};
 
 /// Reading thousands of files is the slowest part, and they change little.
 const TEMP_EVERY: Duration = Duration::from_secs(300);
+/// Programs and their use of the processor.
+const PROGRAMS_EVERY: Duration = Duration::from_secs(15);
+/// Free memory, the cheapest and the first to change.
+pub const MEMORY_EVERY: Duration = Duration::from_secs(2);
 
 /// Reads the machine again and again.
 pub struct Collector {
     processes: Processes,
     past: Past,
+    programs: Option<Instant>,
+    tabs: Tabs,
     temp: Option<(Instant, Vec<Temp>)>,
+    scan: Option<mpsc::Receiver<(Vec<Temp>, Duration)>>,
     latest: Latest,
 }
 
@@ -42,7 +51,7 @@ impl Collector {
         let mut processes = Processes::new()?;
         // CPU use needs two readings.
         processes.read();
-        Ok(Self { processes, past: Past::load(now()), temp: None, latest: Latest::default() })
+        Ok(Self { processes, past: Past::load(now()), programs: None, tabs: Tabs::default(), temp: None, scan: None, latest: Latest::default() })
     }
 
     /// Where the last reading is kept.
@@ -51,24 +60,77 @@ impl Collector {
         self.latest.clone()
     }
 
-    /// One reading.
+    /// The programs that listen for us.
+    #[must_use]
+    pub fn listeners(&self) -> Listeners {
+        self.tabs.listeners.clone()
+    }
+
+    /// One reading. Only what is due is read again.
     pub fn collect(&mut self) -> Facts {
-        let tabs = rex::tabs();
-        let processes = self.processes.read();
-        if self.temp.as_ref().is_none_or(|(when, _)| when.elapsed() >= TEMP_EVERY) {
-            self.temp = Some((Instant::now(), temp::scan(processes.iter().map(|process| (process.pid, process.command.as_str())))));
-        }
-        let temp = self.temp.as_ref().map(|(_, temp)| temp.clone()).unwrap_or_default();
-        let (memory, swap_kb) = self.processes.memory();
-        let name = sysinfo::System::host_name().unwrap_or_default();
-        let name = name.split('.').next().unwrap_or_default().to_owned();
-        let reading = Reading { now: now(), name, memory, swap_kb, processes, rex_started: rex::started(), tabs, temp };
+        let latest =
+            self.latest.0.lock().unwrap_or_else(PoisonError::into_inner).take_if(|_| self.programs.is_some_and(|when| when.elapsed() < PROGRAMS_EVERY));
+        let reading = match latest {
+            Some((last, _)) if last.temp.is_some() => {
+                let (memory, swap_kb) = self.processes.memory();
+                Reading { memory, swap_kb, now: now(), ..last }
+            }
+            _ => self.read(),
+        };
         let judged = judge(&reading, self.past.shown(reading.now));
         // Without a place to save it, the history still works until rextop closes.
-        let _ = self.past.note(reading.now, memory.free_mb, &judged.facts);
+        let _ = self.past.note(reading.now, reading.memory.free_mb, &judged.facts);
         let facts = judged.facts.clone();
         *self.latest.0.lock().unwrap_or_else(PoisonError::into_inner) = Some((reading, judged));
         facts
+    }
+
+    /// What is known about temporary files. Looking takes seconds with a lot of them, so that happens on the side.
+    fn temp(&mut self, processes: &[Process]) -> Option<Vec<Temp>> {
+        if !temp::in_memory() {
+            return Some(vec![]);
+        }
+        if let Some(Ok((found, took))) = self.scan.as_ref().map(mpsc::Receiver::try_recv) {
+            // The more there is to read, the longer the rest, so this never uses more than a quarter percent of a core.
+            (self.temp, self.scan) = (Some((Instant::now() + TEMP_EVERY.max(took * 400), found)), None);
+        }
+        if self.scan.is_none() && self.temp.as_ref().is_none_or(|(next, _)| *next <= Instant::now()) {
+            let programs: Vec<(u32, String)> = processes.iter().map(|process| (process.pid, process.command.clone())).collect();
+            let (send, receive) = mpsc::channel();
+            thread::spawn(move || {
+                let start = Instant::now();
+                let found = temp::scan(programs.iter().map(|(pid, command)| (*pid, command.as_str())), now() - UNTOUCHED);
+                send.send((found, start.elapsed())).unwrap_or_default();
+            });
+            self.scan = Some(receive);
+        }
+        self.temp.as_ref().map(|(_, found)| found.clone())
+    }
+
+    /// Waits until everything is known, for a brief without the screens.
+    pub fn complete(&mut self) -> Facts {
+        loop {
+            self.programs = None;
+            let facts = self.collect();
+            if self.scan.is_none() {
+                return facts;
+            }
+            thread::sleep(Duration::from_millis(500));
+        }
+    }
+
+    fn read(&mut self) -> Reading {
+        self.programs = Some(Instant::now());
+        let processes = self.processes.read();
+        let (rex_started, mut tabs) = self.tabs.read();
+        if let Some(tabs) = &mut tabs {
+            sessions::add_missing(tabs, &processes);
+        }
+        let temp = self.temp(&processes);
+        let (memory, swap_kb) = self.processes.memory();
+        let name = sysinfo::System::host_name().unwrap_or_default();
+        let name = name.split('.').next().unwrap_or_default().to_owned();
+        Reading { now: now(), name, memory, swap_kb, processes, rex_started, tabs, temp }
     }
 }
 

@@ -52,36 +52,80 @@ const fn kb_and_changed(_: &Path) -> (u64, i64) {
     (0, 0)
 }
 
-fn top(path: &Path) -> Option<PathBuf> {
-    path.strip_prefix(FOLDER).ok()?.components().next().map(|first| Path::new(FOLDER).join(first))
-}
-
-/// Everything in the folder that one of these programs works in, has open or names in its command.
+/// Every path in the folder that one of these programs works in, has open or names in its command.
 fn open_paths<'a>(programs: impl Iterator<Item = (u32, &'a str)>) -> BTreeSet<PathBuf> {
     let mut open = BTreeSet::new();
+    let mut add = |path: &Path| {
+        if path.starts_with(FOLDER) {
+            // With the folders above it, so asking about a folder is one look.
+            open.extend(path.ancestors().map(Path::to_path_buf));
+        }
+    };
     for (pid, command) in programs {
         let base = PathBuf::from(format!("/proc/{pid}"));
         let files = fs::read_dir(base.join("fd")).into_iter().flatten().flatten().map(|entry| entry.path());
-        open.extend(files.chain([base.join("cwd")]).filter_map(|link| top(&fs::read_link(link).ok()?)));
-        open.extend(command.split([' ', '=', ':', ',', '"', '\'']).filter_map(|word| top(Path::new(word))));
+        files.chain([base.join("cwd")]).filter_map(|link| fs::read_link(link).ok()).for_each(|path| add(&path));
+        command.split([' ', '=', ':', ',', '"', '\'']).for_each(|word| add(Path::new(word)));
     }
     open
 }
 
-/// What is there, alike names together. Open ones are kept apart, so one busy folder doesn't hide the finished ones.
+fn inside(folder: &Path) -> impl Iterator<Item = PathBuf> {
+    fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.path())
+}
+
+fn name_of(path: &Path) -> String {
+    path.file_name().unwrap_or_default().to_string_lossy().into_owned()
+}
+
+/// What to look at one by one. Claude keeps the files of all its sessions in one folder: there, each session counts.
+fn entries() -> impl Iterator<Item = (String, PathBuf)> {
+    inside(Path::new(FOLDER)).flat_map(|path| {
+        let name = name_of(&path);
+        let shared = shared_name(&name).to_owned();
+        if shared == "claude" && path.is_dir() {
+            let sessions = inside(&path).flat_map(|project| if project.is_dir() { inside(&project).collect() } else { vec![project] });
+            sessions.map(|session| (shared.clone(), session)).collect()
+        } else {
+            vec![(shared, path)]
+        }
+    })
+}
+
+/// What is there, alike names together. Open ones and old ones are kept apart, so a busy folder doesn't hide the finished ones.
 #[must_use]
-pub fn scan<'a>(programs: impl Iterator<Item = (u32, &'a str)>) -> Vec<Temp> {
+pub fn scan<'a>(programs: impl Iterator<Item = (u32, &'a str)>, old_before: i64) -> Vec<Temp> {
     if !in_memory() {
         return vec![];
     }
     let open = open_paths(programs);
-    let mut groups = BTreeMap::<(String, bool), Temp>::new();
-    for entry in fs::read_dir(FOLDER).into_iter().flatten().flatten() {
-        let (path, name) = (entry.path(), entry.file_name().to_string_lossy().into_owned());
+    let mut groups = BTreeMap::<(String, bool, bool), Temp>::new();
+    for (name, path) in entries() {
         let (kb, changed) = kb_and_changed(&path);
-        let (shared, open) = (shared_name(&name).to_owned(), open.contains(&path));
-        let group = groups.entry((shared.clone(), open)).or_insert_with(|| Temp { name: shared, path: path.display().to_string(), open, ..Temp::default() });
+        let (open, old) = (open.contains(&path), changed < old_before);
+        let group = groups.entry((name.clone(), open, old)).or_insert_with(|| Temp { name, path: path.display().to_string(), open, old, ..Temp::default() });
         (group.count, group.kb, group.changed) = (group.count + 1, group.kb + kb, group.changed.max(changed));
     }
     groups.into_values().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::shared_name;
+
+    #[test]
+    fn alike_names_are_shared() {
+        for (name, shared) in [
+            ("shots-8KxQ2a", "shots"),
+            ("api-tests-5Ts73g", "api-tests"),
+            ("claude-1000", "claude"),
+            ("node-compile-cache", "node-compile-cache"),
+            (".X11-unix", ".X11-unix"),
+            ("run.2026.12", "run"),
+            ("-", "-"),
+            ("", ""),
+        ] {
+            assert_eq!(shared_name(name), shared);
+        }
+    }
 }

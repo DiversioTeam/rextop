@@ -13,7 +13,7 @@ const HOUR: i64 = 3600;
 /// An agent nobody used for this long is quiet.
 const QUIET: i64 = 8 * HOUR;
 /// Temporary files nobody changed for this long can be finished.
-const UNTOUCHED: i64 = 12 * HOUR;
+pub const UNTOUCHED: i64 = 12 * HOUR;
 /// Programs often outlive the one that started them for a moment.
 const SETTLED: i64 = 30 * 60;
 /// An idle agent and its helpers use up to about 10% of a core.
@@ -21,6 +21,8 @@ const WORKING_CPU: f32 = 25.0;
 const IDLE_CPU: f32 = 1.0;
 /// Smaller temporary files are shown together.
 const SMALL_KB: u64 = 10_000;
+/// Smaller finished items share a row.
+const TINY_MB: u64 = 50;
 /// Smaller apps count as part of the system.
 const SMALL_APP_KB: u64 = 50_000;
 /// Programs that detach on purpose and serve every tab.
@@ -393,7 +395,7 @@ impl Judge<'_> {
     }
 
     fn temp_item(&mut self, temp: &Temp) -> Item {
-        let (quiet, key) = (self.reading.now - temp.changed, id(("temp", &temp.name, temp.open)));
+        let (quiet, key) = (self.reading.now - temp.changed, id(("temp", &temp.name, temp.open, temp.old)));
         self.sources.insert(key, Source::Temp(temp.path.clone()));
         let what = words!(Fact, "{} in the temporary folder, kept in memory", plural(temp.count.try_into().unwrap_or(usize::MAX), "item", "items"));
         let (lose, back) = (|| words!(Fact, "The files, for good"), || words!(Fact, "Only by running what made them again"));
@@ -402,7 +404,7 @@ impl Judge<'_> {
         } else if temp.name.starts_with("claude") {
             // Sessions that can be resumed still need these.
             (words!(Why, "of agent sessions"), Case::cant_tell(words!(Fact, "Which sessions you will resume"), lose(), back()))
-        } else if quiet >= UNTOUCHED && temp.count >= 3 {
+        } else if temp.old && temp.count >= 3 {
             let case = Case::likely_finished(words!(Fact, "Nothing has changed for {}", span(quiet)), lose(), back())
                 .finished(words!(Fact, "No running program uses them"));
             (words!(Why, "untouched for {}", span(quiet)), case.unknown(words!(Fact, "Whether you want to look at them again")))
@@ -414,9 +416,10 @@ impl Judge<'_> {
     }
 
     fn temp(&mut self) {
+        let found = self.reading.temp.as_deref().unwrap_or_default();
         let (mut finished, mut unsure, mut used) = (vec![], vec![], vec![]);
         let small = |open: bool| {
-            let few = self.reading.temp.iter().filter(move |temp| temp.kb < SMALL_KB && temp.open == open);
+            let few = found.iter().filter(move |temp| temp.kb < SMALL_KB && temp.open == open);
             let sum = few.fold(Temp { open, name: "Small files".to_owned(), path: "/tmp".to_owned(), ..Temp::default() }, |sum, temp| Temp {
                 count: sum.count + temp.count,
                 kb: sum.kb + temp.kb,
@@ -425,7 +428,7 @@ impl Judge<'_> {
             });
             (sum.count > 0).then_some(sum)
         };
-        let large = self.reading.temp.iter().filter(|temp| temp.kb >= SMALL_KB).cloned();
+        let large = found.iter().filter(|temp| temp.kb >= SMALL_KB).cloned();
         let all: Vec<Temp> = large.chain(small(false)).chain(small(true)).collect();
         for temp in &all {
             let item = self.temp_item(temp);
@@ -437,7 +440,18 @@ impl Judge<'_> {
                 unsure.push(item);
             }
         }
-        self.items.extend(finished);
+        let (tiny, large): (Vec<_>, Vec<_>) = finished.into_iter().partition(|item| item.size_mb() < TINY_MB);
+        self.items.extend(large);
+        self.items.extend(one_or_group("tiny", tiny, |parts| {
+            let hours = span(UNTOUCHED);
+            let case = Case::likely_finished(
+                words!(Fact, "Nothing has changed for {} or more", hours),
+                words!(Fact, "The files, for good"),
+                words!(Fact, "Only by running what made them again"),
+            );
+            let name = Name::fit(&format!("{} small leftovers", parts.len()));
+            Item::group(id("tiny"), name, words!(Why, "untouched for {}+", hours), words!(Fact, "Small groups of old temporary files"), case, parts)
+        }));
         let (lose, back) = (|| words!(Fact, "The files, for good"), || words!(Fact, "Only by running what made them again"));
         let what = || words!(Fact, "Files in the temporary folder, kept in memory until deleted");
         self.items.extend(one_or_group("temp", unsure, |parts| {
@@ -473,6 +487,9 @@ impl Judge<'_> {
         if let Some((block, cpu)) = tabs.max_by(|a, b| a.1.total_cmp(&b.1)).filter(|(_, cpu)| *cpu >= 100.0) {
             let label = self.reading.tabs.as_ref().and_then(|tabs| tabs.get(block)).map_or("", |tab| &tab.label);
             news.push(words!(Fact, "{} is using {:.0}% CPU", Name::fit(if label.is_empty() { "A tab" } else { label }).as_str(), cpu));
+        }
+        if self.reading.temp.is_none() {
+            news.insert(0, words!(Fact, "Still counting temporary files"));
         }
         if self.reading.tabs.is_none() {
             news.insert(0, words!(Fact, "Rex didn't answer, so tabs have no names"));
@@ -531,7 +548,7 @@ mod tests {
             processes,
             rex_started: 0,
             tabs: Some(tabs.into_iter().map(|(id, tab)| (id.to_owned(), tab)).collect()),
-            temp: vec![],
+            temp: Some(vec![]),
         }
     }
 
@@ -612,10 +629,23 @@ mod tests {
 
     #[test]
     fn temporary_files_need_age_and_nobody_using_them() {
-        let temp = |name: &str, count, hours, open| Temp { name: name.into(), path: "/tmp/x".into(), count, kb: 1_048_576, changed: NOW - hours * HOUR, open };
+        let temp = |name: &str, count, hours, open| Temp {
+            name: name.into(),
+            path: "/tmp/x".into(),
+            count,
+            kb: 1_048_576,
+            changed: NOW - hours * HOUR,
+            old: hours * HOUR >= UNTOUCHED,
+            open,
+        };
         let mut reading = reading(vec![], vec![]);
-        reading.temp =
-            vec![temp("shots", 9, 13, false), temp("fresh", 9, 2, false), temp("alone", 1, 99, false), temp("busy", 9, 99, true), temp("claude", 9, 99, false)];
+        reading.temp = Some(vec![
+            temp("shots", 9, 13, false),
+            temp("fresh", 9, 2, false),
+            temp("alone", 1, 99, false),
+            temp("busy", 9, 99, true),
+            temp("claude", 9, 99, false),
+        ]);
         assert_eq!(verdict(&reading, "shots"), Verdict::LikelyFinished);
         for name in ["fresh", "alone", "claude"] {
             assert_eq!(verdict(&reading, name), Verdict::CantTell, "{name}");

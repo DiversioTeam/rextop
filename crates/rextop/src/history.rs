@@ -2,14 +2,16 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io;
+use std::io::{self, Write as _};
 use std::path::PathBuf;
 
 use look::{Facts, History, Name, words};
 use serde_json::{Value, json};
 
 /// Between two notes, in seconds.
-const EVERY: i64 = 300;
+const EVERY: i64 = 600;
+/// Smaller items can't have grown much.
+const LARGE_MB: u64 = 100;
 const KEEP: i64 = 7 * 86_400;
 const SHOWN: i64 = 86_400;
 /// Points in the chart.
@@ -26,14 +28,22 @@ pub fn folder() -> PathBuf {
 struct Note {
     time: i64,
     free: u64,
+    /// The large items and their sizes.
     items: BTreeMap<String, u64>,
+    /// What looked finished.
+    left: BTreeSet<String>,
 }
 
 impl Note {
     fn read(line: &str) -> Option<Self> {
         let value: Value = serde_json::from_str(line).ok()?;
         let items = value["items"].as_object()?.iter().filter_map(|(name, mb)| Some((name.clone(), mb.as_u64()?))).collect();
-        Some(Self { time: value["time"].as_i64()?, free: value["free"].as_u64()?, items })
+        let left = value["left"].as_array()?.iter().filter_map(|name| name.as_str().map(str::to_owned)).collect();
+        Some(Self { time: value["time"].as_i64()?, free: value["free"].as_u64()?, items, left })
+    }
+
+    fn line(&self) -> String {
+        json!({"time": self.time, "free": self.free, "items": self.items, "left": self.left}).to_string() + "\n"
     }
 }
 
@@ -50,7 +60,12 @@ impl Past {
     pub fn load(now: i64) -> Self {
         let file = folder().join("history.jsonl");
         let text = fs::read_to_string(&file).unwrap_or_default();
-        Self { notes: text.lines().filter_map(Note::read).filter(|note| now - note.time < KEEP && note.time <= now).collect(), file: Some(file) }
+        let notes: Vec<Note> = text.lines().filter_map(Note::read).filter(|note| now - note.time < KEEP && note.time <= now).collect();
+        if notes.len() < text.lines().count() {
+            // Drops what is too old. When it fails, the next start tries again.
+            let _ = fs::write(&file, notes.iter().map(Note::line).collect::<String>());
+        }
+        Self { notes, file: Some(file) }
     }
 
     /// Adds a note when it is time for one.
@@ -61,16 +76,22 @@ impl Past {
         if self.notes.last().is_some_and(|last| now - last.time < EVERY) {
             return Ok(());
         }
-        let mut items = BTreeMap::new();
-        for (name, mb) in facts.named_sizes() {
-            *items.entry(name).or_insert(0) += mb;
+        let (mut items, mut left) = (BTreeMap::new(), BTreeSet::new());
+        for item in facts.singles() {
+            let name = item.name().as_str().to_owned();
+            if item.is_likely_finished() {
+                left.insert(name.clone());
+            }
+            *items.entry(name).or_insert(0) += item.size_mb();
         }
-        self.notes.push(Note { time: now, free, items });
+        items.retain(|_, mb| *mb >= LARGE_MB);
         self.notes.retain(|note| now - note.time < KEEP);
+        let note = Note { time: now, free, items, left };
+        let line = note.line();
+        self.notes.push(note);
         let Some(file) = &self.file else { return Ok(()) };
         fs::create_dir_all(folder())?;
-        let lines = self.notes.iter().map(|note| json!({"time": note.time, "free": note.free, "items": note.items}).to_string());
-        fs::write(file, lines.collect::<Vec<_>>().join("\n") + "\n")
+        fs::OpenOptions::new().create(true).append(true).open(file)?.write_all(line.as_bytes())
     }
 
     /// The last day for the screen.
@@ -82,12 +103,12 @@ impl Past {
         let at = |time: i64| day.iter().rev().find(|note| note.time <= time).unwrap_or(first).free;
         let free_mb = if covered < EVERY { vec![] } else { (0..POINTS).map(|n| at(first.time + covered * n / (POINTS - 1))).collect() };
         let mut grew: Vec<(Name, u64)> = last.items.iter().filter_map(|(name, mb)| Some((Name::fit(name), mb.checked_sub(*first.items.get(name)?)?))).collect();
-        grew.retain(|(_, mb)| *mb >= 100);
+        grew.retain(|(_, mb)| *mb >= LARGE_MB);
         grew.sort_by_key(|(_, mb)| std::cmp::Reverse(*mb));
         grew.truncate(4);
         let mut returns = vec![];
-        for name in self.notes.iter().flat_map(|note| note.items.keys()).collect::<BTreeSet<_>>() {
-            let times = self.notes.windows(2).filter(|pair| !pair[0].items.contains_key(name) && pair[1].items.contains_key(name)).count();
+        for name in self.notes.iter().flat_map(|note| &note.left).collect::<BTreeSet<_>>() {
+            let times = self.notes.windows(2).filter(|pair| !pair[0].left.contains(name) && pair[1].left.contains(name)).count();
             if times >= 3 {
                 returns.push((times, Name::fit(name)));
             }
@@ -103,19 +124,21 @@ impl Past {
 mod tests {
     use super::*;
 
-    fn note(time: i64, free: u64, items: &[(&str, u64)]) -> Note {
-        Note { time, free, items: items.iter().map(|(name, mb)| ((*name).to_owned(), *mb)).collect() }
+    fn note(time: i64, free: u64, items: &[(&str, u64)], left: &[&str]) -> Note {
+        let left = left.iter().map(|name| (*name).to_owned()).collect();
+        Note { time, free, items: items.iter().map(|(name, mb)| ((*name).to_owned(), *mb)).collect(), left }
     }
 
     #[test]
     fn tells_what_grew_and_what_returns() {
-        let mut notes = vec![note(0, 100, &[("App", 500)])];
+        let mut notes = vec![note(0, 100, &[("App", 500)], &[])];
         for n in 1..=6 {
-            notes.push(note(n * 3600, 100 - 10 * n.unsigned_abs(), if n % 2 == 0 { &[("App", 900)] } else { &[("App", 700), ("Shots", 50)] }));
+            let left: &[&str] = if n % 2 == 0 { &[] } else { &["Shots"] };
+            notes.push(note(n * 3600, 100 - 10 * n.unsigned_abs(), &[("App", 500 + 50 * n.unsigned_abs()), ("Shots", 50)], left));
         }
         let shown = Past { notes, file: None }.shown(6 * 3600);
         assert_eq!((shown.hours, shown.free_mb.first(), shown.free_mb.last()), (6, Some(&100), Some(&40)));
-        assert_eq!(shown.grew, [(Name::fit("App"), 400)]);
+        assert_eq!(shown.grew, [(Name::fit("App"), 300)]);
         assert_eq!(shown.returns, [(Name::fit("Shots"), words!(Why, "3 times this week"))]);
     }
 

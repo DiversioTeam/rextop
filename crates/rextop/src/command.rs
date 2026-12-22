@@ -1,6 +1,7 @@
 //! The only place that starts a program, and the full list of what it can start. Nothing here stops or deletes.
 
-use std::process::{Command, Stdio};
+use std::io::BufReader;
+use std::process::{Child, ChildStdout, Command, Stdio};
 
 use look::Agent;
 
@@ -65,17 +66,38 @@ pub fn mac_memory() -> Option<String> {
     String::from_utf8(run("/usr/bin/vm_stat", &[])?).ok()
 }
 
-// The reviewed exception. Private, so only the words in this file can be run, and never through a shell.
-#[allow(clippy::disallowed_methods)]
+fn command(program: &str, words: &[&str]) -> Command {
+    // The reviewed exception. Private, so only the words in this file can be run, and never through a shell.
+    #[allow(clippy::disallowed_methods)]
+    let mut command = Command::new(program);
+    // Inside a Rex tab, Rex would otherwise answer only for that tab's session.
+    command.args(words).env_remove("REX_BLOCK").env_remove("REX_SESSION").stdin(Stdio::null()).stderr(Stdio::null());
+    command
+}
+
 fn run(program: &str, words: &[&str]) -> Option<Vec<u8>> {
-    let answer = Command::new(program)
-        .args(words)
-        // Inside a Rex tab, Rex would otherwise answer only for that tab's session.
-        .env_remove("REX_BLOCK")
-        .env_remove("REX_SESSION")
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
+    let answer = command(program, words).output().ok()?;
     answer.status.success().then_some(answer.stdout)
+}
+
+/// Rex telling us what changes in one session, line by line. Ends when it is dropped.
+pub struct Listener(Child);
+
+impl Listener {
+    /// Starts to listen.
+    #[must_use]
+    pub fn start(session: &str) -> Option<(Self, BufReader<ChildStdout>)> {
+        let mut child = command("rex", &["--autostart=false", "events", "-s", session, "--json"]).stdout(Stdio::piped()).spawn().ok()?;
+        let lines = child.stdout.take()?;
+        Some((Self(child), BufReader::new(lines)))
+    }
+}
+
+impl Drop for Listener {
+    /// rextop never ends a program of someone else. This one is its own, and must not be left behind.
+    #[allow(clippy::disallowed_methods)]
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
 }

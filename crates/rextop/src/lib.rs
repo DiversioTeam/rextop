@@ -12,4 +12,5 @@ pub mod processes;
 pub mod reading;
 pub mod rex;
 pub mod sample;
+pub mod sessions;
 pub mod temp;
