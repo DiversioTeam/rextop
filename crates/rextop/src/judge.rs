@@ -23,6 +23,8 @@ const IDLE_CPU: f32 = 1.0;
 const SMALL_KB: u64 = 10_000;
 /// Smaller finished items share a row.
 const TINY_MB: u64 = 50;
+/// A silent program smaller than this isn't worth a question.
+const TRIFLE_KB: u64 = 10_000;
 /// Smaller apps count as part of the system.
 const SMALL_APP_KB: u64 = 50_000;
 /// Programs that detach on purpose and serve every tab.
@@ -299,6 +301,9 @@ impl Judge<'_> {
             let tab = root.tab.as_ref().and_then(|tab| self.reading.tabs.as_ref()?.get(tab));
             let closed = self.reading.tabs.is_some() && tab.is_none();
             let (busy, ports) = (lot.cpu() >= IDLE_CPU, lot.ports());
+            if lot.kb() < TRIFLE_KB && !busy && ports.is_empty() {
+                continue;
+            }
             let back = || words!(Fact, "Start it again");
             let ended = || words!(Fact, "The program that started it has ended");
             let (kind, why, case) = if lot.connected() {
@@ -615,6 +620,7 @@ mod tests {
             rows(&reading(vec![one], open())).into_iter().find(|row| row.0 != "System and others").map(|row| row.2)
         };
         assert_eq!(judge_one(&|_| ()), Some(Verdict::LikelyFinished), "closed tab, silent");
+        assert_eq!(judge_one(&|one| one.kb = 900), None, "not worth a question");
         assert_eq!(judge_one(&|one| one.tab = Some("a".into())), Some(Verdict::CantTell), "its tab is open");
         assert_eq!(judge_one(&|one| one.cpu = 5.0), Some(Verdict::CantTell), "it is doing something");
         assert_eq!(judge_one(&|one| one.ports = vec![80]), Some(Verdict::CantTell), "a server");

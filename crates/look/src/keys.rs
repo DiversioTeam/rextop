@@ -121,6 +121,8 @@ pub struct View {
     pub(crate) marks: BTreeSet<Id>,
     pub(crate) note: Option<Fact>,
     pub(crate) roomy: bool,
+    /// A key was pressed. Before that there is no place to keep.
+    pub(crate) touched: bool,
     order: BTreeMap<Id, usize>,
 }
 
@@ -137,6 +139,7 @@ impl Default for View {
             marks: BTreeSet::new(),
             note: None,
             roomy: false,
+            touched: false,
             order: BTreeMap::new(),
         }
     }
@@ -206,6 +209,11 @@ impl View {
 
     /// Catches up with new facts, and keeps the owner where they were.
     pub(crate) fn sync(&mut self, facts: &Facts) {
+        if !self.touched {
+            self.order.clear();
+            self.spot = None;
+            self.index = 1;
+        }
         for item in &facts.items {
             let last = self.order.len();
             self.order.entry(item.id).or_insert(last);
@@ -290,6 +298,7 @@ impl View {
     pub fn press(&mut self, key: Key, facts: &Facts) -> Option<Ask> {
         self.note = None;
         self.sync(facts);
+        self.touched = true;
         if key == Key::Char('q') {
             return Some(Ask::Quit);
         }

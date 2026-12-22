@@ -63,7 +63,7 @@ pub(crate) fn cut(text: &str, width: usize) -> String {
 /// Text from outside, without anything that could draw, color or move the cursor.
 fn plain(text: &str) -> String {
     let keep = |c: char| {
-        c.is_alphanumeric() || " .,:;-_'/()&+@%!?".contains(c) || (c.width() == Some(0) && !c.is_control() && !"\u{fe0f}\u{200d}\u{200b}".contains(c))
+        c.is_alphanumeric() || " .,:;-_'/()&+@%!?…".contains(c) || (c.width() == Some(0) && !c.is_control() && !"\u{fe0f}\u{200d}\u{200b}".contains(c))
     };
     let clean: String = text.chars().map(|c| if keep(c) { c } else { ' ' }).collect();
     clean.split_whitespace().collect::<Vec<_>>().join(" ")

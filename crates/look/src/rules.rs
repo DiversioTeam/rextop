@@ -174,6 +174,17 @@ fn the_cursor_stays_on_its_item_and_rows_stay_put() {
 }
 
 #[test]
+fn before_the_first_key_the_cursor_is_on_the_first_item() {
+    let mut fewer = facts();
+    fewer.items.retain(|item| !item.is_likely_finished());
+    let mut view = View::default();
+    view.draw(&fewer, 80, 24);
+    let text = view.draw(&facts(), 80, 24).text();
+    let first = facts().items[0].name.as_str().to_owned();
+    assert!(text.lines().any(|line| line.starts_with('▌') && line.contains(&first)), "{text}");
+}
+
+#[test]
 fn what_you_would_lose_can_always_be_read() {
     for (width, height) in SIZES {
         let (mut view, picture) = at(&facts(), width, height, &[Key::Down, Key::Enter]);
