@@ -12,7 +12,17 @@ use crate::reading::{Process, units};
 /// On Linux this looks at every open file of every program.
 const NETWORK_EVERY: Duration = Duration::from_secs(60);
 
-type Network = (BTreeMap<u32, BTreeSet<u16>>, BTreeSet<u32>);
+/// Who uses the network. `None` when the system doesn't say: then nobody may be called unconnected.
+type Network = Option<Sockets>;
+
+#[derive(Clone, Default)]
+struct Sockets {
+    listening: BTreeMap<u32, BTreeSet<u16>>,
+    /// Has someone connected to a port of its own.
+    visited: BTreeSet<u32>,
+    /// Has any connection.
+    connected: BTreeSet<u32>,
+}
 
 /// Keeps what is needed between two readings.
 pub struct Processes {
@@ -34,13 +44,13 @@ impl Processes {
     }
 }
 
-/// On Linux, what this program made itself, in memory and in swap. Exact shares of shared memory exist too, but asking for
+/// On Linux, what this program made itself and is in memory now. Exact shares of shared memory exist too, but asking for
 /// them takes seconds with a large browser open. macOS keeps this number itself.
 #[cfg(target_os = "linux")]
 fn own_kb(pid: u32, kb: u64) -> u64 {
     let text = std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap_or_default();
     let of = |key| text.lines().find_map(|line| line.strip_prefix(key)?.trim().strip_suffix(" kB")?.trim().parse::<u64>().ok());
-    of("RssAnon:").map_or(kb, |own| own + of("VmSwap:").unwrap_or(0))
+    of("RssAnon:").unwrap_or(kb)
 }
 
 #[cfg(target_os = "macos")]
@@ -112,26 +122,29 @@ const fn waiting() -> bool {
 #[cfg(not(target_os = "freebsd"))]
 fn network() -> Network {
     use netstat2::{AddressFamilyFlags, ProtocolFlags, ProtocolSocketInfo, TcpState, get_sockets_info};
-    let sockets = get_sockets_info(AddressFamilyFlags::all(), ProtocolFlags::TCP).unwrap_or_default();
-    let mut listening = BTreeMap::<u32, BTreeSet<u16>>::new();
-    let mut open = vec![];
+    let sockets = get_sockets_info(AddressFamilyFlags::all(), ProtocolFlags::TCP).ok()?;
+    let (mut found, mut visits) = (Sockets::default(), vec![]);
+    let mut ports = BTreeSet::new();
     for socket in &sockets {
         let ProtocolSocketInfo::Tcp(tcp) = &socket.protocol_socket_info else { continue };
         for pid in &socket.associated_pids {
-            match tcp.state {
-                TcpState::Listen => _ = listening.entry(*pid).or_default().insert(tcp.local_port),
-                TcpState::Established => open.push((*pid, tcp.local_port)),
-                _ => {}
+            if tcp.state == TcpState::Listen {
+                ports.insert(tcp.local_port);
+                found.listening.entry(*pid).or_default().insert(tcp.local_port);
+            } else if tcp.state == TcpState::Established {
+                found.connected.insert(*pid);
+                visits.push((*pid, tcp.local_port));
             }
         }
     }
-    let connected = open.into_iter().filter(|(pid, port)| listening.get(pid).is_some_and(|ports| ports.contains(port))).map(|(pid, _)| pid).collect();
-    (listening, connected)
+    // Often one program listens and another one of the same server answers.
+    found.visited = visits.into_iter().filter(|(_, port)| ports.contains(port)).map(|(pid, _)| pid).collect();
+    Some(found)
 }
 
 #[cfg(target_os = "freebsd")]
 const fn network() -> Network {
-    (BTreeMap::new(), BTreeSet::new())
+    None
 }
 
 impl Processes {
@@ -171,7 +184,7 @@ impl Processes {
         if self.network.as_ref().is_none_or(|(when, _)| when.elapsed() >= NETWORK_EVERY) {
             self.network = Some((Instant::now(), network()));
         }
-        let (listening, connected) = self.network.as_ref().map(|(_, network)| network.clone()).unwrap_or_default();
+        let sockets = self.network.as_ref().and_then(|(_, network)| network.as_ref());
         let read = |process: &&sysinfo::Process| {
             let pid = process.pid().as_u32();
             let words: Vec<_> = process.cmd().iter().map(|word| word.to_string_lossy()).collect();
@@ -185,11 +198,20 @@ impl Processes {
                 kb: own_kb(pid, process.memory() / 1024),
                 cpu: process.cpu_usage(),
                 tab: self.tabs.get(&key(process)).cloned().flatten(),
-                ports: listening.get(&pid).into_iter().flatten().copied().collect(),
-                connected: connected.contains(&pid),
+                // Hundredths of a second for every second: more than one percent.
+                busy_before: process.accumulated_cpu_time() / 10 > process.run_time(),
+                ports: sockets.and_then(|sockets| sockets.listening.get(&pid)).into_iter().flatten().copied().collect(),
+                visited: sockets.is_some_and(|sockets| sockets.visited.contains(&pid)),
+                connected: sockets.is_none_or(|sockets| sockets.connected.contains(&pid)),
             }
         };
-        mine.iter().map(read).collect()
+        let mut read: Vec<Process> = mine.iter().map(read).collect();
+        for process in &mut read {
+            if let Some(name) = process.name.strip_suffix(".exe") {
+                process.name = name.to_owned();
+            }
+        }
+        read
     }
 }
 

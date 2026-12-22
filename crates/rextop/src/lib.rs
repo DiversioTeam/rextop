@@ -1,7 +1,7 @@
 //! Collects the facts and hands them to `look`.
 //!
-//! `reading` is what the machine says, `judge` is what we make of it. Only `reading` touches the machine, so `judge` can
-//! be tested with invented machines.
+//! `processes`, `rex`, `sessions` and `temp` ask the machine and fill a `reading`. `judge` decides what it means and never
+//! touches the machine, so it can be tested with invented ones. `collect` puts them together.
 
 pub mod brief;
 pub mod collect;

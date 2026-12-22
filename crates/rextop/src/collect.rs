@@ -1,6 +1,6 @@
 //! Puts one reading together, and answers what the owner asks for.
 
-use std::fs;
+use std::io::Write as _;
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -9,7 +9,7 @@ use look::{Ask, Facts, Reply, Scope, words};
 
 use crate::brief::brief;
 use crate::command::Rex;
-use crate::history::{Past, folder};
+use crate::history::{Past, folder, open};
 use crate::judge::{Judged, Source, UNTOUCHED, judge};
 use crate::processes::Processes;
 use crate::reading::{Process, Reading, Temp};
@@ -69,7 +69,7 @@ impl Collector {
     /// One reading. Only what is due is read again.
     pub fn collect(&mut self) -> Facts {
         let latest =
-            self.latest.0.lock().unwrap_or_else(PoisonError::into_inner).take_if(|_| self.programs.is_some_and(|when| when.elapsed() < PROGRAMS_EVERY));
+            self.latest.0.lock().unwrap_or_else(PoisonError::into_inner).clone().filter(|_| self.programs.is_some_and(|when| when.elapsed() < PROGRAMS_EVERY));
         let reading = match latest {
             Some((last, _)) if last.temp.is_some() => {
                 let (memory, swap_kb) = self.processes.memory();
@@ -144,10 +144,10 @@ impl Latest {
 
     fn start(&self, agent: look::Agent, scope: &Scope) -> Option<()> {
         // A folder of its own: agents ask once whether they may trust it, and never remember that for the home folder.
-        let folder = folder();
-        let file = folder.join("brief.md");
-        fs::create_dir_all(&folder).ok()?;
-        fs::write(&file, self.brief(scope)?).ok()?;
+        // One file each, so a second agent doesn't change the brief of the first.
+        let (folder, name) = (folder(), format!("brief-{}.md", now()));
+        open(&name, |options| options.write(true).truncate(true)).ok()?.write_all(self.brief(scope)?.as_bytes()).ok()?;
+        let file = folder.join(name);
         let message = format!("Read {} and do what it says. Change nothing until I say yes.", file.display());
         let here = std::env::var("REX_BLOCK").unwrap_or_default();
         let latest = self.0.lock().unwrap_or_else(PoisonError::into_inner);

@@ -130,10 +130,17 @@ impl Item {
         &self.parts
     }
 
-    /// The row as plain text, for a brief.
+    /// Everything we say about it as plain text, for a brief.
     #[must_use]
-    pub fn outline_row(&self) -> String {
-        format!("{} | {} MB | {} | {}", self.name.as_str(), self.mb, self.why.as_str(), self.what.as_str())
+    pub fn outline(&self) -> String {
+        let (verdict, case) = (["Likely finished", "Can't tell", "In use"][self.case.verdict as usize], &self.case);
+        let mut text = format!("{} ({} MB, {}). {verdict}: {}", self.name.as_str(), self.mb, self.what.as_str(), self.why.as_str());
+        for (title, facts) in [("May be finished", &case.finished), ("May be needed", &case.needed), ("Not known", &case.unknown)] {
+            for fact in facts {
+                text = text + "\n  - " + title + ": " + fact.as_str();
+            }
+        }
+        text + "\n  - Lost with it: " + case.lose.as_str() + "\n  - Get it back: " + case.back.as_str()
     }
 
     /// Its size.

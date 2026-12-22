@@ -19,8 +19,6 @@ const SETTLED: i64 = 30 * 60;
 /// An idle agent and its helpers use up to about 10% of a core.
 const WORKING_CPU: f32 = 25.0;
 const IDLE_CPU: f32 = 1.0;
-/// Smaller temporary files are shown together.
-const SMALL_KB: u64 = 10_000;
 /// Smaller finished items share a row.
 const TINY_MB: u64 = 50;
 /// A silent program smaller than this isn't worth a question.
@@ -28,7 +26,7 @@ const TRIFLE_KB: u64 = 10_000;
 /// Smaller apps count as part of the system.
 const SMALL_APP_KB: u64 = 50_000;
 /// Programs that detach on purpose and serve every tab.
-const SHARED: [&str; 9] = ["op", "ssh-agent", "gpg-agent", "dbus-daemon", "dbus-broker", "tmux", "rex", "tailscaled", "dev-center"];
+const SHARED: [&str; 11] = ["op", "ssh-agent", "gpg-agent", "dbus-daemon", "dbus-broker", "tmux", "screen", "zellij", "rex", "tailscaled", "dev-center"];
 /// Agents that may not report their state to Rex.
 const AGENTS: [&str; 5] = ["claude", "codex", "agy", "pi", "opencode"];
 
@@ -39,8 +37,8 @@ pub enum Source {
     Tab(String),
     /// A program and everything it started: number and start.
     Program(u32, u64),
-    /// Temporary files with this name.
-    Temp(String),
+    /// Temporary files with this name, some of their paths, and whether these are only the old ones.
+    Temp(String, Vec<String>, bool),
 }
 
 /// The facts, and what each item stands for.
@@ -77,7 +75,7 @@ fn plural(count: usize, one: &str, many: &str) -> String {
 }
 
 fn last_part(path: &str) -> &str {
-    path.trim_end_matches('/').rsplit('/').next().unwrap_or_default()
+    path.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().unwrap_or_default()
 }
 
 /// The program and the script it runs. Never its other words: they can hold passwords.
@@ -95,12 +93,13 @@ fn app(process: &Process) -> Option<String> {
     ["chrome", "chromium", "firefox", "brave"].contains(&process.name.as_str()).then(|| process.name[..1].to_uppercase() + &process.name[1..])
 }
 
-/// Only talks to the program that started it, through a pipe that closes with that program.
+/// Only talks to the program that started it, through a pipe that closes with that program. Known programs only: the words
+/// in a command prove nothing about others.
 fn only_serves_its_parent(process: &Process) -> Option<&'static str> {
-    if process.command.contains(" run-driver") {
+    if process.command.contains("playwright") && process.command.ends_with(" run-driver") {
         return Some("browser drivers");
     }
-    (process.command.contains(" --stdio") || process.command.contains(" --service=")).then_some("code helpers")
+    (process.name == "esbuild" && process.command.contains(" --service=")).then_some("code helpers")
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -126,8 +125,18 @@ impl Lot<'_> {
     fn ports(&self) -> Vec<u16> {
         self.all.iter().flat_map(|process| process.ports.iter().copied()).collect::<BTreeSet<_>>().into_iter().collect()
     }
+    fn visited(&self) -> bool {
+        self.all.iter().any(|process| process.visited)
+    }
     fn connected(&self) -> bool {
         self.all.iter().any(|process| process.connected)
+    }
+    /// It does nothing now, did little before and nobody talks to it.
+    fn silent(&self) -> bool {
+        self.cpu() < IDLE_CPU && !self.connected() && self.ports().is_empty() && !self.all.iter().any(|process| process.busy_before)
+    }
+    fn agent(&self) -> Option<&Process> {
+        self.all.iter().copied().find(|process| AGENTS.contains(&process.name.as_str()))
     }
 }
 
@@ -141,6 +150,8 @@ fn owners(reading: &Reading) -> BTreeMap<Owner, Lot<'_>> {
         let adopted = loop {
             match by_pid.get(&root.parent) {
                 _ if root.parent <= 1 => break true,
+                // Windows keeps the number of a parent that is gone.
+                None if cfg!(windows) => break true,
                 Some(parent) if parent.name == "systemd" => break true,
                 Some(parent) if parent.name == "rex" => break false,
                 // The steps guard against a loop, when numbers are used again while we read.
@@ -235,7 +246,7 @@ impl Judge<'_> {
             let tab = self.reading.tabs.as_ref().and_then(|tabs| tabs.get(block)).unwrap_or(&unknown);
             self.sources.insert(id(block), Source::Tab(block.clone()));
             let silent = || {
-                let program = lot.all.iter().find(|process| AGENTS.contains(&process.name.as_str()))?;
+                let program = lot.agent()?;
                 Some(Agent { app: program.name.clone(), ..Agent::default() })
             };
             if let Some(agent) = tab.agent.clone().or_else(silent) {
@@ -306,20 +317,23 @@ impl Judge<'_> {
             }
             let back = || words!(Fact, "Start it again");
             let ended = || words!(Fact, "The program that started it has ended");
-            let (kind, why, case) = if lot.connected() {
+            let (kind, why, case) = if lot.visited() {
                 (
                     "servers in use",
                     words!(Why, "someone is connected"),
                     Case::in_use(words!(Fact, "Someone is connected to it now"), words!(Fact, "A server in use"), back()),
                 )
-            } else if let (Some(kind), false, true) = (only_serves_its_parent(root), busy, ports.is_empty()) {
+            } else if lot.agent().is_some() {
+                let case = Case::cant_tell(words!(Fact, "Whether the agent in it is done"), words!(Fact, "Maybe a conversation"), words!(Fact, "Not known"));
+                ("agents without a tab", words!(Why, "an agent runs in it"), case.finished(ended()))
+            } else if let (Some(kind), true) = (only_serves_its_parent(root), lot.silent()) {
                 let case = Case::likely_finished(
                     words!(Fact, "It only works for the program that started it, which has ended"),
                     words!(Fact, "Nothing we know of"),
                     back(),
                 );
                 (kind, words!(Why, "its app is gone"), case)
-            } else if closed && !busy && ports.is_empty() {
+            } else if closed && lot.silent() {
                 let case = Case::likely_finished(
                     words!(Fact, "Its tab is closed, and it is doing nothing"),
                     words!(Fact, "What it was started for, if that isn't done"),
@@ -332,6 +346,7 @@ impl Judge<'_> {
             } else {
                 let case = Case::cant_tell(words!(Fact, "Whether its job is done"), words!(Fact, "The job, if it isn't done"), back()).finished(ended());
                 let case = if busy { case.needed(words!(Fact, "It is using {:.0}% CPU", lot.cpu())) } else { case };
+                let case = if lot.connected() { case.needed(words!(Fact, "It may be connected to something")) } else { case };
                 ("background jobs", words!(Why, "started {} ago", span(age)), case)
             };
             let from = tab.map(|tab| tab.label.as_str()).filter(|label| !label.is_empty()).map(|label| format!(", from the tab '{label}'")).unwrap_or_default();
@@ -354,6 +369,9 @@ impl Judge<'_> {
                         words!(Why, "their tabs are closed"),
                         Case::likely_finished(words!(Fact, "Their tabs are closed, and they are doing nothing"), lose, back),
                     ),
+                    "agents without a tab" => {
+                        (words!(Why, "agents run in them"), Case::cant_tell(words!(Fact, "Whether the agents in them are done"), lose, back).finished(ended))
+                    }
                     "servers in use" => (words!(Why, "someone is connected"), Case::in_use(words!(Fact, "Someone is connected to them now"), lose, back)),
                     "servers" => (
                         words!(Why, "nobody connected now"),
@@ -401,7 +419,7 @@ impl Judge<'_> {
 
     fn temp_item(&mut self, temp: &Temp) -> Item {
         let (quiet, key) = (self.reading.now - temp.changed, id(("temp", &temp.name, temp.open, temp.old)));
-        self.sources.insert(key, Source::Temp(temp.path.clone()));
+        self.sources.insert(key, Source::Temp(temp.name.clone(), temp.paths.clone(), temp.old));
         let what = words!(Fact, "{} in the temporary folder, kept in memory", plural(temp.count.try_into().unwrap_or(usize::MAX), "item", "items"));
         let (lose, back) = (|| words!(Fact, "The files, for good"), || words!(Fact, "Only by running what made them again"));
         let (why, case) = if temp.open {
@@ -409,12 +427,16 @@ impl Judge<'_> {
         } else if temp.name.starts_with("claude") {
             // Sessions that can be resumed still need these.
             (words!(Why, "of agent sessions"), Case::cant_tell(words!(Fact, "Which sessions you will resume"), lose(), back()))
+        } else if temp.work {
+            let case = Case::cant_tell(words!(Fact, "Whether the work in it is saved elsewhere"), lose(), back());
+            (words!(Why, "has a Git repository"), case.needed(words!(Fact, "It holds a Git repository")))
         } else if temp.old && temp.count >= 3 {
             let case = Case::likely_finished(words!(Fact, "Nothing has changed for {}", span(quiet)), lose(), back())
-                .finished(words!(Fact, "No running program uses them"));
+                .finished(words!(Fact, "None of your programs use them"));
             (words!(Why, "untouched for {}", span(quiet)), case.unknown(words!(Fact, "Whether you want to look at them again")))
         } else {
-            let case = Case::cant_tell(words!(Fact, "Whether someone still needs them"), lose(), back()).finished(words!(Fact, "No running program uses them"));
+            let case =
+                Case::cant_tell(words!(Fact, "Whether someone still needs them"), lose(), back()).finished(words!(Fact, "None of your programs use them"));
             (words!(Why, "changed {} ago", span(quiet)), case)
         };
         Item::new(key, Name::fit(&temp.name), units(temp.kb), why, what, case)
@@ -423,19 +445,7 @@ impl Judge<'_> {
     fn temp(&mut self) {
         let found = self.reading.temp.as_deref().unwrap_or_default();
         let (mut finished, mut unsure, mut used) = (vec![], vec![], vec![]);
-        let small = |open: bool| {
-            let few = found.iter().filter(move |temp| temp.kb < SMALL_KB && temp.open == open);
-            let sum = few.fold(Temp { open, name: "Small files".to_owned(), path: "/tmp".to_owned(), ..Temp::default() }, |sum, temp| Temp {
-                count: sum.count + temp.count,
-                kb: sum.kb + temp.kb,
-                changed: sum.changed.max(temp.changed),
-                ..sum
-            });
-            (sum.count > 0).then_some(sum)
-        };
-        let large = found.iter().filter(|temp| temp.kb >= SMALL_KB).cloned();
-        let all: Vec<Temp> = large.chain(small(false)).chain(small(true)).collect();
-        for temp in &all {
+        for temp in found {
             let item = self.temp_item(temp);
             if item.is_in_use() {
                 used.push(item);
@@ -486,7 +496,8 @@ impl Judge<'_> {
         if self.reading.memory.waiting {
             news.push(words!(Fact, "Programs are waiting for memory"));
         } else if total > 0 && used * 10 >= total * 9 {
-            news.push(words!(Fact, "Swap is full, no pressure"));
+            // Only Linux tells us whether programs wait.
+            news.push(if cfg!(target_os = "macos") { words!(Fact, "Swap is full") } else { words!(Fact, "Swap is full, no pressure") });
         }
         let tabs = lots.iter().filter_map(|(owner, lot)| if let Owner::Tab(block) = owner { Some((block, lot.cpu())) } else { None });
         if let Some((block, cpu)) = tabs.max_by(|a, b| a.1.total_cmp(&b.1)).filter(|(_, cpu)| *cpu >= 100.0) {
@@ -563,7 +574,7 @@ mod tests {
         let mut rows = vec![];
         for item in judged.facts.items() {
             for item in std::iter::once(item).chain(item.parts()) {
-                rows.push((item.outline_row().split(" | ").next().unwrap_or_default().to_owned(), item.size_mb(), item.verdict()));
+                rows.push((item.name().as_str().to_owned(), item.size_mb(), item.verdict()));
             }
         }
         rows
@@ -585,8 +596,10 @@ mod tests {
         programs.push(program(500, 1, "node", "node old.js", Some("gone")));
         let reading = reading(programs, vec![("a", tab("Site", "working", 1))]);
         let judged = judge(&reading, History::default());
-        let total: u64 = judged.facts.items().iter().map(Item::size_mb).sum();
-        assert_eq!(total, 44_000, "the items add up to the memory in use");
+        let sizes = |rest: bool| judged.facts.items().iter().filter(|item| rest || item.name().as_str() != "System and others").map(Item::size_mb).sum::<u64>();
+        assert_eq!(sizes(true), 44_000, "the items add up to the memory in use");
+        // 20 agents and 5 helpers, a server with its worker, a browser and a leftover. The first two are the system's.
+        assert_eq!(sizes(false), 29_000, "and none is counted twice or lost");
         assert_eq!(rows(&reading).iter().find(|row| row.0 == "Site").map(|row| row.1), Some(25_000));
         assert_eq!(rows(&reading).iter().find(|row| row.0 == "server.js").map(|row| row.1), Some(2_000));
     }
@@ -622,11 +635,21 @@ mod tests {
         assert_eq!(judge_one(&|_| ()), Some(Verdict::LikelyFinished), "closed tab, silent");
         assert_eq!(judge_one(&|one| one.kb = 900), None, "not worth a question");
         assert_eq!(judge_one(&|one| one.tab = Some("a".into())), Some(Verdict::CantTell), "its tab is open");
+        assert_eq!(judge_one(&|one| one.busy_before = true), Some(Verdict::CantTell), "it worked before");
+        assert_eq!(judge_one(&|one| one.connected = true), Some(Verdict::CantTell), "it waits for something elsewhere");
+        assert_eq!(judge_one(&|one| one.name = "codex".into()), Some(Verdict::CantTell), "an agent runs in it");
+        assert_eq!(judge_one(&|one| one.name = "zellij".into()), None, "it holds other terminals");
+        assert_eq!(judge_one(&|one| one.command = "worker --service=billing".into()), Some(Verdict::LikelyFinished), "closed tab");
+        assert_eq!(
+            judge_one(&|one| (one.command, one.tab) = ("worker --service=billing".into(), Some("a".into()))),
+            Some(Verdict::CantTell),
+            "words prove nothing"
+        );
         assert_eq!(judge_one(&|one| one.cpu = 5.0), Some(Verdict::CantTell), "it is doing something");
         assert_eq!(judge_one(&|one| one.ports = vec![80]), Some(Verdict::CantTell), "a server");
-        assert_eq!(judge_one(&|one| (one.ports, one.connected) = (vec![80], true)), Some(Verdict::InUse), "someone is connected");
+        assert_eq!(judge_one(&|one| (one.ports, one.visited) = (vec![80], true)), Some(Verdict::InUse), "someone is connected");
         assert_ne!(judge_one(&|one| one.started = NOW.unsigned_abs() - 60), Some(Verdict::LikelyFinished), "it just started");
-        let driver = |one: &mut Process| (one.command, one.tab) = ("node /x/cli.js run-driver".into(), Some("a".into()));
+        let driver = |one: &mut Process| (one.command, one.tab) = ("node /x/playwright/cli.js run-driver".into(), Some("a".into()));
         assert_eq!(judge_one(&driver), Some(Verdict::LikelyFinished), "a driver without its app");
         let mut no_answer = reading(vec![program(300, 1, "node", "node old.js", Some("gone"))], vec![]);
         no_answer.tabs = None;
@@ -637,7 +660,8 @@ mod tests {
     fn temporary_files_need_age_and_nobody_using_them() {
         let temp = |name: &str, count, hours, open| Temp {
             name: name.into(),
-            path: "/tmp/x".into(),
+            paths: vec![],
+            work: name == "clone",
             count,
             kb: 1_048_576,
             changed: NOW - hours * HOUR,
@@ -651,9 +675,10 @@ mod tests {
             temp("alone", 1, 99, false),
             temp("busy", 9, 99, true),
             temp("claude", 9, 99, false),
+            temp("clone", 9, 99, false),
         ]);
         assert_eq!(verdict(&reading, "shots"), Verdict::LikelyFinished);
-        for name in ["fresh", "alone", "claude"] {
+        for name in ["fresh", "alone", "claude", "clone"] {
             assert_eq!(verdict(&reading, name), Verdict::CantTell, "{name}");
         }
         assert_eq!(verdict(&reading, "busy"), Verdict::InUse);

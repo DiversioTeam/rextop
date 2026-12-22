@@ -1,7 +1,10 @@
 //! The only place that starts a program, and the full list of what it can start. Nothing here stops or deletes.
 
-use std::io::BufReader;
+use std::io::{BufReader, Read as _};
 use std::process::{Child, ChildStdout, Command, Stdio};
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
 
 use look::Agent;
 
@@ -75,9 +78,22 @@ fn command(program: &str, words: &[&str]) -> Command {
     command
 }
 
+/// Rex has its own time limit. This one is for a `rex` that is stuck itself.
+const DEADLINE: Duration = Duration::from_secs(8);
+
 fn run(program: &str, words: &[&str]) -> Option<Vec<u8>> {
-    let answer = command(program, words).output().ok()?;
-    answer.status.success().then_some(answer.stdout)
+    let mut child = Listener(command(program, words).stdout(Stdio::piped()).spawn().ok()?);
+    let mut output = child.0.stdout.take()?;
+    let (send, receive) = mpsc::channel();
+    thread::spawn(move || {
+        let mut answer = vec![];
+        if output.read_to_end(&mut answer).is_ok() {
+            send.send(answer).unwrap_or_default();
+        }
+    });
+    // Without an answer in time, dropping the child ends it.
+    let answer = receive.recv_timeout(DEADLINE).ok()?;
+    child.0.wait().ok()?.success().then_some(answer)
 }
 
 /// Rex telling us what changes in one session, line by line. Ends when it is dropped.

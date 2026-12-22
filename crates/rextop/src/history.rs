@@ -14,14 +14,38 @@ const EVERY: i64 = 600;
 const LARGE_MB: u64 = 100;
 const KEEP: i64 = 7 * 86_400;
 const SHOWN: i64 = 86_400;
+const FILE: &str = "history.jsonl";
+/// So many old lines may stay in the file.
+const OLD_LINES: usize = 1000;
 /// Points in the chart.
 const POINTS: i64 = 120;
+
+/// The home folder.
+#[must_use]
+pub fn home() -> Option<PathBuf> {
+    std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from)
+}
+
+/// Opens one of rextop's own files, which only the owner may read: names of tabs and folders are private.
+///
+/// # Errors
+/// When there is no place for it.
+pub fn open(name: &str, change: impl FnOnce(&mut fs::OpenOptions) -> &mut fs::OpenOptions) -> io::Result<fs::File> {
+    let (mut place, mut file) = (fs::DirBuilder::new(), fs::OpenOptions::new());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
+        place.mode(0o700);
+        file.mode(0o600);
+    }
+    place.recursive(true).create(folder())?;
+    change(file.create(true)).open(folder().join(name))
+}
 
 /// The folder for rextop's own files.
 #[must_use]
 pub fn folder() -> PathBuf {
-    let home = || PathBuf::from(std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).unwrap_or_default());
-    std::env::var_os("XDG_STATE_HOME").map_or_else(|| home().join(".local/state"), PathBuf::from).join("rextop")
+    std::env::var_os("XDG_STATE_HOME").map_or_else(|| home().unwrap_or_default().join(".local/state"), PathBuf::from).join("rextop")
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -51,21 +75,24 @@ impl Note {
 #[derive(Debug, Default)]
 pub struct Past {
     notes: Vec<Note>,
-    file: Option<PathBuf>,
+    /// Its name, or nothing in tests.
+    file: Option<&'static str>,
+    /// Made again only when there is a new note.
+    shown: Option<(usize, i64, History)>,
 }
 
 impl Past {
     /// Reads the notes of the last week.
     #[must_use]
     pub fn load(now: i64) -> Self {
-        let file = folder().join("history.jsonl");
-        let text = fs::read_to_string(&file).unwrap_or_default();
+        let text = fs::read_to_string(folder().join(FILE)).unwrap_or_default();
         let notes: Vec<Note> = text.lines().filter_map(Note::read).filter(|note| now - note.time < KEEP && note.time <= now).collect();
-        if notes.len() < text.lines().count() {
-            // Drops what is too old. When it fails, the next start tries again.
-            let _ = fs::write(&file, notes.iter().map(Note::line).collect::<String>());
+        if notes.len() + OLD_LINES < text.lines().count() {
+            // Drops what is too old, seldom, because another copy may be writing. When it fails, the next start tries again.
+            let lines: String = notes.iter().map(Note::line).collect();
+            let _ = open(FILE, |options| options.write(true).truncate(true)).and_then(|mut file| file.write_all(lines.as_bytes()));
         }
-        Self { notes, file: Some(file) }
+        Self { notes, file: Some(FILE), shown: None }
     }
 
     /// Adds a note when it is time for one.
@@ -89,14 +116,22 @@ impl Past {
         let note = Note { time: now, free, items, left };
         let line = note.line();
         self.notes.push(note);
-        let Some(file) = &self.file else { return Ok(()) };
-        fs::create_dir_all(folder())?;
-        fs::OpenOptions::new().create(true).append(true).open(file)?.write_all(line.as_bytes())
+        let Some(file) = self.file else { return Ok(()) };
+        open(file, |options| options.append(true))?.write_all(line.as_bytes())
     }
 
     /// The last day for the screen.
-    #[must_use]
-    pub fn shown(&self, now: i64) -> History {
+    pub fn shown(&mut self, now: i64) -> History {
+        let last = self.notes.last().map_or(0, |note| note.time);
+        if let Some((_, _, shown)) = self.shown.as_ref().filter(|(count, time, _)| (*count, *time) == (self.notes.len(), last)) {
+            return shown.clone();
+        }
+        let shown = self.make(now);
+        self.shown = Some((self.notes.len(), last, shown.clone()));
+        shown
+    }
+
+    fn make(&self, now: i64) -> History {
         let day: Vec<&Note> = self.notes.iter().filter(|note| now - note.time < SHOWN).collect();
         let Some((first, last)) = day.first().zip(day.last()) else { return History::default() };
         let covered = now - first.time;
@@ -136,7 +171,7 @@ mod tests {
             let left: &[&str] = if n % 2 == 0 { &[] } else { &["Shots"] };
             notes.push(note(n * 3600, 100 - 10 * n.unsigned_abs(), &[("App", 500 + 50 * n.unsigned_abs()), ("Shots", 50)], left));
         }
-        let shown = Past { notes, file: None }.shown(6 * 3600);
+        let shown = Past { notes, ..Past::default() }.shown(6 * 3600);
         assert_eq!((shown.hours, shown.free_mb.first(), shown.free_mb.last()), (6, Some(&100), Some(&40)));
         assert_eq!(shown.grew, [(Name::fit("App"), 300)]);
         assert_eq!(shown.returns, [(Name::fit("Shots"), words!(Why, "3 times this week"))]);

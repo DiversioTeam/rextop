@@ -2,6 +2,7 @@
 
 use std::fs;
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::mpsc::channel;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -14,7 +15,7 @@ use ratatui::layout::Rect;
 use crate::facts::{Case, Facts, Health, Id, Item, Memory};
 use crate::keys::{Key, View};
 use crate::paint::{Picture, Theme, Tone};
-use crate::run::{News, drive};
+use crate::run::{Newest, News, drive};
 use crate::sample_for_tests::facts;
 use crate::words::BANNED;
 use crate::{Agent, Ask, Fact, Name, Scope, Why, words};
@@ -343,16 +344,18 @@ fn text_is_easy_to_read_on_both_backgrounds() {
     }
 }
 
+/// Every source file, as `crate/src/file.rs` on every system, without the tests in it.
 fn sources() -> Vec<(String, String)> {
-    let mut found = vec![];
-    let mut folders = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("..")];
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().expect("crates");
+    let (mut found, mut folders) = (vec![], vec![crates.to_path_buf()]);
     while let Some(folder) = folders.pop() {
         for path in fs::read_dir(folder).expect("folder").map(|entry| entry.expect("entry").path()) {
             if path.is_dir() {
                 folders.push(path);
             } else if path.extension().is_some_and(|kind| kind == "rs") && !path.ends_with("rules.rs") {
                 let text = fs::read_to_string(&path).expect("readable");
-                found.push((path.display().to_string(), text));
+                let name = path.strip_prefix(crates).expect("inside").to_string_lossy().replace('\\', "/");
+                found.push((name, text.split("#[cfg(test)]\nmod tests").next().unwrap_or_default().to_owned()));
             }
         }
     }
@@ -361,22 +364,26 @@ fn sources() -> Vec<(String, String)> {
 
 #[test]
 fn only_paint_knows_colors_and_only_look_draws() {
-    for (file, text) in sources() {
+    let sources = sources();
+    assert!(sources.iter().any(|(file, _)| file == "rextop/src/command.rs") && sources.iter().any(|(file, _)| file == "look/src/paint.rs"));
+    for (file, text) in sources {
         let text = text.replace("KeyModifiers", "");
-        if !file.ends_with("paint.rs") {
+        if file != "look/src/paint.rs" {
             for word in ["Color", "Style", "Modifier", "\\x1b", "\\u{1b}", "render_widget", "widgets"] {
                 assert!(!text.contains(word), "{file} mentions {word}");
             }
         }
-        if !file.contains("/look/") {
+        // command.rs reads what other programs print. It can't print itself.
+        if !file.starts_with("look/") && file != "rextop/src/command.rs" {
             for word in ["stdout", "stderr", "/dev/tty"] {
                 assert!(!text.contains(word), "{file} mentions {word}");
             }
         }
         // Each exception to a lint is listed here, so adding one is a visible decision.
-        let reviewed = if file.ends_with("rextop/src/command.rs") { 2 } else { 0 };
+        let reviewed = if file == "rextop/src/command.rs" { 2 } else { 0 };
         assert_eq!(text.matches("allow(").count() + text.matches("expect(").count(), reviewed, "{file} switches a check off");
     }
+    assert!(!include_str!("../../rextop/src/command.rs").contains("io::stdout"), "command.rs may not print");
     let manifest = include_str!("../../rextop/Cargo.toml");
     let needs: Vec<&str> = manifest
         .split("[dependencies]")
@@ -427,7 +434,11 @@ fn fast_even_when_collecting_is_slow() {
     big.items = (0..10_000).map(|n| Item { id: Id(n), ..one.clone() }).collect();
     let (send, news) = channel();
     let (asks, _asked) = channel();
-    send.send(News::Facts(Box::new(big.clone()))).expect("open");
+    let newest = Newest::default();
+    let slot = Arc::clone(&newest);
+    let give = move |facts: &Facts| _ = slot.lock().expect("slot").replace(Box::new(facts.clone()));
+    give(&big);
+    send.send(News::Facts).expect("open");
     let keys = send;
     let typing = thread::spawn(move || {
         for _ in 0..200 {
@@ -436,13 +447,14 @@ fn fast_even_when_collecting_is_slow() {
         }
         // The same facts again must not cause a draw.
         for _ in 0..50 {
-            keys.send(News::Facts(Box::new(big.clone()))).expect("open");
+            give(&big);
+            keys.send(News::Facts).expect("open");
             thread::sleep(Duration::from_millis(5));
         }
     });
     let mut terminal = Terminal::new(TestBackend::new(200, 60)).expect("terminal");
     let (mut slowest, mut began) = (Duration::ZERO, Instant::now());
-    let draws = drive(&mut terminal, Theme::Dark, &news, &asks, |begin| {
+    let draws = drive(&mut terminal, Theme::Dark, &news, &newest, &asks, |begin| {
         if begin {
             began = Instant::now();
         } else {

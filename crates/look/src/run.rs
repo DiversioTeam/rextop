@@ -2,8 +2,9 @@
 
 use std::io::{self, Write};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use crossterm::clipboard::CopyToClipboard;
 use ratatui::Terminal;
@@ -43,7 +44,8 @@ pub fn print(text: &str) -> io::Result<()> {
 pub(crate) enum News {
     Key(Key),
     Resized,
-    Facts(Box<Facts>),
+    /// There are new facts to pick up.
+    Facts,
     Answer(Reply),
     Failed(io::Error),
 }
@@ -95,11 +97,28 @@ fn listen(send: &Sender<News>) {
     }
 }
 
+/// The newest facts. Older ones that nobody picked up are dropped, so nothing piles up behind a slow terminal.
+pub(crate) type Newest = Arc<Mutex<Option<Box<Facts>>>>;
+
+/// How long to wait for news before looking at the clock.
+const TICK: Duration = Duration::from_secs(20);
+
+/// The age of the facts by the wall clock, because other clocks stop while a laptop sleeps.
+fn grow_old(facts: &mut Facts, received: SystemTime) -> bool {
+    let minutes = received.elapsed().map_or(0, |age| age.as_secs() / 60);
+    let changed = minutes >= 2 && facts.machine.memory.minutes_old != minutes;
+    if changed {
+        facts.machine.memory.minutes_old = minutes;
+    }
+    changed
+}
+
 /// Draws when something changed, and only then. Returns how often it drew.
 pub(crate) fn drive<B: Backend>(
     terminal: &mut Terminal<B>,
     theme: Theme,
     news: &Receiver<News>,
+    newest: &Newest,
     asks: &Sender<Ask>,
     mut around: impl FnMut(bool) -> io::Result<()>,
 ) -> io::Result<usize>
@@ -107,7 +126,7 @@ where
     B::Error: Send + Sync + 'static,
 {
     let (mut view, mut facts, mut draws, mut dirty) = (View::default(), None::<Box<Facts>>, 0, true);
-    let mut last_key = Instant::now();
+    let (mut last_key, mut received) = (Instant::now(), SystemTime::now());
     loop {
         if dirty {
             around(true)?;
@@ -122,17 +141,17 @@ where
             draws += 1;
             dirty = false;
         }
-        let first = match news.recv_timeout(SETTLE) {
-            Ok(first) => first,
-            Err(RecvTimeoutError::Timeout) => {
-                view.settle();
-                dirty = true;
-                continue;
-            }
+        let first = match news.recv_timeout(TICK) {
+            Ok(first) => Some(first),
+            Err(RecvTimeoutError::Timeout) => None,
             Err(RecvTimeoutError::Disconnected) => return Ok(draws),
         };
+        // Before any key, so nobody acts on facts from before a nap.
+        if let Some(facts) = &mut facts {
+            dirty |= grow_old(facts, received);
+        }
         // Everything that is already waiting goes into one draw.
-        for item in std::iter::once(first).chain(news.try_iter()) {
+        for item in first.into_iter().chain(news.try_iter()) {
             match item {
                 News::Key(pressed) => {
                     (last_key, dirty) = (Instant::now(), true);
@@ -147,7 +166,9 @@ where
                     }
                 }
                 News::Resized => dirty = true,
-                News::Facts(new) => {
+                News::Facts => {
+                    let Some(new) = newest.lock().unwrap_or_else(PoisonError::into_inner).take() else { continue };
+                    received = SystemTime::now();
                     if facts.as_ref() != Some(&new) {
                         if last_key.elapsed() > SETTLE {
                             view.settle();
@@ -182,9 +203,16 @@ pub fn run(pause: Duration, mut collect: impl FnMut() -> Facts + Send + 'static,
     let (send, news) = channel();
     let (asks, asked) = channel();
     let (keys, facts) = (send.clone(), send.clone());
+    let newest = Newest::default();
+    let slot = Arc::clone(&newest);
     thread::spawn(move || listen(&keys));
     thread::spawn(move || {
-        while facts.send(News::Facts(Box::new(collect()))).is_ok() {
+        loop {
+            let new = Box::new(collect());
+            let waiting = slot.lock().unwrap_or_else(PoisonError::into_inner).replace(new).is_some();
+            if !waiting && facts.send(News::Facts).is_err() {
+                return;
+            }
             thread::sleep(pause);
         }
     });
@@ -198,7 +226,20 @@ pub fn run(pause: Duration, mut collect: impl FnMut() -> Facts + Send + 'static,
     let whole_frames = |begin| {
         if begin { execute!(io::stdout(), BeginSynchronizedUpdate) } else { execute!(io::stdout(), EndSynchronizedUpdate).and_then(|()| io::stdout().flush()) }
     };
-    let result = drive(&mut terminal, theme, &news, &asks, whole_frames);
+    let result = drive(&mut terminal, theme, &news, &newest, &asks, whole_frames);
     ratatui::restore();
     result.map(|_| ())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn facts_grow_old_by_themselves() {
+        let mut facts = crate::sample_for_tests::facts();
+        assert!(!grow_old(&mut facts, SystemTime::now()));
+        assert!(grow_old(&mut facts, SystemTime::now() - Duration::from_secs(45 * 60)));
+        assert_eq!(facts.machine.memory.minutes_old, 45);
+    }
 }

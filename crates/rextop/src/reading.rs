@@ -33,7 +33,11 @@ pub struct Process {
     pub tab: Option<String>,
     /// Ports it listens on.
     pub ports: Vec<u16>,
+    /// It used more than one percent of a core on average since it started.
+    pub busy_before: bool,
     /// Someone is connected to one of its ports.
+    pub visited: bool,
+    /// It has a connection, or the system doesn't say.
     pub connected: bool,
 }
 
@@ -70,8 +74,10 @@ pub struct Tab {
 pub struct Temp {
     /// The name they share.
     pub name: String,
-    /// Where the first one is.
-    pub path: String,
+    /// Where the first ones are.
+    pub paths: Vec<String>,
+    /// One holds a Git repository, so maybe work that is nowhere else.
+    pub work: bool,
     /// How many there are.
     pub count: u64,
     /// Their size.

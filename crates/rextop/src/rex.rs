@@ -15,6 +15,8 @@ use crate::reading::{Agent, Tab};
 const LAYOUT_EVERY: Duration = Duration::from_secs(120);
 /// In case a message was missed.
 const EVERYTHING_EVERY: Duration = Duration::from_secs(1800);
+/// For all questions together.
+const PATIENCE: Duration = Duration::from_secs(30);
 /// After Rex didn't answer.
 const RETRY: Duration = Duration::from_secs(15);
 
@@ -24,6 +26,11 @@ fn text(value: &Value, key: &str) -> String {
 
 fn list<'a>(value: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> {
     value[key].as_array().into_iter().flatten()
+}
+
+/// A list that must be there. Without it Rex speaks another version, and an empty answer would call every tab closed.
+fn must<'a>(value: &'a Value, key: &str) -> Option<&'a Vec<Value>> {
+    value[key].as_array()
 }
 
 fn seconds(value: &Value, key: &str) -> i64 {
@@ -99,6 +106,7 @@ pub struct Tabs {
     layout_at: Option<Instant>,
     everything_at: Option<Instant>,
     failed_at: Option<Instant>,
+    ended_at: Option<Instant>,
 }
 
 fn lock(heard: &Mutex<Heard>) -> MutexGuard<'_, Heard> {
@@ -109,13 +117,31 @@ fn due(at: Option<Instant>, every: Duration) -> bool {
     at.is_none_or(|at| at.elapsed() >= every)
 }
 
+/// Asks how to resume the agent. Without an answer, no command is better than an old one.
 fn resume(tab: &mut Tab, block: &str) {
     let Some(agent) = &mut tab.agent else { return };
     let answer = Rex::Resume(&tab.session, block).ask().unwrap_or_default();
-    if let Some(record) = list(&answer, "records").find(|record| record["chosen"] == true) {
-        agent.resume = list(record, "command").filter_map(|word| word.as_str().map(str::to_owned)).collect();
-        agent.folder = text(record, "cwd");
+    let record = list(&answer, "records").find(|record| record["chosen"] == true).cloned().unwrap_or_default();
+    agent.resume = list(&record, "command").filter_map(|word| word.as_str().map(str::to_owned)).collect();
+    agent.folder = text(&record, "cwd");
+}
+
+/// Puts what was heard into the tabs. Returns the tabs with another agent than before, which resume differently.
+fn apply(tabs: &mut BTreeMap<String, Tab>, agents: BTreeMap<String, Option<Agent>>) -> Vec<String> {
+    let mut changed = vec![];
+    for (block, new) in agents {
+        let Some(tab) = tabs.get_mut(&block) else { continue };
+        let before = tab.agent.take();
+        tab.agent = match (before, new) {
+            (_, None) => None,
+            (Some(before), Some(new)) if before.app == new.app => Some(Agent { resume: before.resume, folder: before.folder, ..new }),
+            (_, Some(new)) => {
+                changed.push(block);
+                Some(new)
+            }
+        };
     }
+    changed
 }
 
 impl Tabs {
@@ -136,23 +162,27 @@ impl Tabs {
 
     fn forget(&mut self, failed_at: Option<Instant>) {
         self.listeners.change(BTreeMap::clear);
-        *self = Self { failed_at, listeners: self.listeners.clone(), ..Self::default() };
+        *self = Self { failed_at, ended_at: self.ended_at, listeners: self.listeners.clone(), ..Self::default() };
     }
 
     /// Asks which tabs there are, and everything about the new ones.
     fn ask(&mut self) -> Option<()> {
+        let start = Instant::now();
         let everything = due(self.everything_at, EVERYTHING_EVERY);
         if everything {
             self.started = seconds(&Rex::Server.ask()?, "started_at");
         }
         let mut found = BTreeMap::new();
-        let sessions: Vec<String> = list(&Rex::Sessions.ask()?, "sessions").map(|session| text(session, "session_id")).collect();
+        let sessions: Vec<String> = must(&Rex::Sessions.ask()?, "sessions")?.iter().map(|session| text(session, "session_id")).collect();
         self.listeners.change(|all| all.retain(|session, _| sessions.contains(session)))?;
         for session in sessions {
             // First listen, then ask: what changes in between is heard.
             self.listen(&session)?;
-            for window in list(&Rex::Tabs(&session).ask()?, "windows") {
-                for block in list(window, "layers").flat_map(|layer| list(layer, "blocks")) {
+            for window in must(&Rex::Tabs(&session).ask()?, "windows")? {
+                if start.elapsed() > PATIENCE {
+                    return None;
+                }
+                for block in must(window, "layers")?.iter().flat_map(|layer| list(layer, "blocks")) {
                     let (id, label) = (text(block, "block_id"), text(window, "label"));
                     // Rex names a new tab "Window 1a2b3c4d". The title says more.
                     let nameless = label.is_empty() || label.strip_prefix("Window ").is_some_and(|rest| rest.len() == 8);
@@ -160,15 +190,16 @@ impl Tabs {
                     let new = known.is_none();
                     let mut tab = known.unwrap_or_default();
                     (tab.session, tab.window) = (session.clone(), text(window, "window_id"));
-                    if !nameless {
-                        tab.label = label;
-                    } else if new {
-                        tab.label = Rex::Title(&session, &id).ask().map(|title| text(&title, "title")).unwrap_or_default();
-                    }
                     if new {
                         let status = Rex::Status(&session, &id).ask().unwrap_or_default();
                         tab.agent = list(&status, "records").find(|record| is_whole(&record["id"])).map(agent);
                         resume(&mut tab, &id);
+                    }
+                    if !nameless {
+                        tab.label = label;
+                    } else if new && tab.agent.is_some() {
+                        // Only of agents: a shell can put its last command there, with a password in it.
+                        tab.label = Rex::Title(&session, &id).ask().map(|title| text(&title, "title")).unwrap_or_default();
                     }
                     found.insert(id, tab);
                 }
@@ -186,7 +217,10 @@ impl Tabs {
     pub fn read(&mut self) -> (i64, Option<BTreeMap<String, Tab>>) {
         if lock(&self.heard).ended {
             // Rex restarted or a session closed: forget everything and ask again.
-            self.forget(self.failed_at);
+            // Once is a restart. Again and again is a failure, which gets a rest.
+            let again = self.ended_at.is_some_and(|at| at.elapsed() < Duration::from_secs(60));
+            self.forget(if again { Some(Instant::now()) } else { self.failed_at });
+            self.ended_at = Some(Instant::now());
         }
         if due(self.layout_at, LAYOUT_EVERY) {
             if self.failed_at.is_some_and(|at| at.elapsed() < RETRY) {
@@ -202,17 +236,7 @@ impl Tabs {
             let mut heard = lock(&self.heard);
             (std::mem::take(&mut heard.agents), std::mem::take(&mut heard.resume))
         };
-        for (block, new) in agents {
-            if let Some(tab) = self.tabs.get_mut(&block) {
-                let before = tab.agent.take();
-                let appeared = before.is_none() && new.is_some();
-                tab.agent = new.map(|new| before.map_or_else(|| new.clone(), |before| Agent { resume: before.resume, folder: before.folder, ..new.clone() }));
-                if appeared {
-                    resume(tab, &block);
-                }
-            }
-        }
-        for block in resumes {
+        for block in apply(&mut self.tabs, agents).into_iter().chain(resumes) {
             if let Some(tab) = self.tabs.get_mut(&block) {
                 resume(tab, &block);
             }
@@ -251,5 +275,35 @@ mod tests {
         assert_eq!(heard.agents["b"], None);
         heard.line(&line("program_resume_changed", "{}"));
         assert!(heard.resume.contains("b"));
+    }
+
+    #[test]
+    fn another_agent_never_gets_the_old_way_to_resume() {
+        let agent = |app: &str, resume: &str| Agent { app: app.into(), resume: vec![resume.into()], ..Agent::default() };
+        let tab = |agent| Tab { agent, ..Tab::default() };
+        let mut tabs = BTreeMap::from([
+            ("same".to_owned(), tab(Some(agent("claude", "old")))),
+            ("other".to_owned(), tab(Some(agent("claude", "old")))),
+            ("new".to_owned(), tab(None)),
+        ]);
+        tabs.insert("gone".to_owned(), tab(Some(agent("claude", "old"))));
+        let said = |app: &str| Some(Agent { app: app.into(), state: "done".into(), ..Agent::default() });
+        let heard = BTreeMap::from([
+            ("same".to_owned(), said("claude")),
+            ("other".to_owned(), said("codex")),
+            ("new".to_owned(), said("pi")),
+            ("gone".to_owned(), None),
+            ("unknown".to_owned(), None),
+        ]);
+        assert_eq!(apply(&mut tabs, heard), ["new", "other"]);
+        let resume = |tab: &str| tabs[tab].agent.as_ref().map(|agent| agent.resume.len());
+        assert_eq!((resume("same"), resume("other"), resume("new"), resume("gone")), (Some(1), Some(0), Some(0), None));
+        assert_eq!(tabs["same"].agent.as_ref().map(|agent| agent.state.as_str()), Some("done"));
+    }
+
+    #[test]
+    fn a_missing_list_is_not_an_empty_one() {
+        assert_eq!(must(&serde_json::json!({"windows": []}), "windows").map(Vec::len), Some(0));
+        assert_eq!(must(&serde_json::json!({"tabs": []}), "windows"), None);
     }
 }
