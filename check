@@ -1,9 +1,0 @@
-#!/bin/sh
-# Everything that must pass before a commit.
-set -eu
-unset REXTOP_APPROVE_LOOK
-cargo fmt --all --check
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo test --workspace --locked
-# Speed only means something without debug checks.
-cargo test --package look --release --locked fast

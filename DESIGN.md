@@ -25,7 +25,7 @@ program hands it facts, so it can't pick a color, a place, a key or an order.
 
 ## Changing the look
 
-1. Change `crates/look` and run `./check`. The golden test shows old and new.
+1. Change `crates/look` and run `local-ci run`. The golden test shows old and new.
 2. Show both to the owner. Only after a yes, run
    `REXTOP_APPROVE_LOOK=1 cargo test` and commit the golden files with the change.
 3. A new rule gets a row above and something that enforces it.

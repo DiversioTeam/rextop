@@ -1,0 +1,31 @@
+#!/bin/sh
+# Builds rextop for Mac and Linux and puts it into a draft release. Run it on a Mac, on the newest main.
+# `scripts/release --build` only builds.
+set -eu
+cd "$(dirname "$0")/.."
+version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)
+commit=$(git rev-parse HEAD)
+targets="aarch64-apple-darwin x86_64-apple-darwin aarch64-unknown-linux-musl x86_64-unknown-linux-musl"
+
+if [ "${1:-}" != --build ]; then
+    git fetch -q origin main
+    [ -z "$(git status --porcelain)" ] || { echo "There are uncommitted changes."; exit 1; }
+    [ "$commit" = "$(git rev-parse origin/main)" ] || { echo "This is not the newest main."; exit 1; }
+    if gh release view "v$version" >/dev/null 2>&1; then echo "v$version exists already."; exit 1; fi
+fi
+
+export CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld
+export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld
+# Programs name the files they were built from. The folders of whoever builds them stay private.
+export RUSTFLAGS="--remap-path-prefix=$HOME=/build"
+mkdir -p dist
+for target in $targets; do
+    cargo build --release --locked --package rextop --target "$target" --target-dir target/release-build
+    program=target/release-build/$target/release
+    if grep -aq "$HOME" "$program/rextop"; then echo "$target names the home folder."; exit 1; fi
+    COPYFILE_DISABLE=1 tar --uid 0 --gid 0 --uname "" --gname "" -czf "dist/rextop-v$version-$target.tar.gz" -C "$program" rextop -C "$PWD" LICENSE README.md
+done
+ls -l dist
+[ "${1:-}" != --build ] || exit 0
+
+gh release create "v$version" --draft --target "$commit" --generate-notes --title "rextop $version" dist/rextop-v"$version"-*.tar.gz

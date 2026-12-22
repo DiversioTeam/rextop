@@ -1,0 +1,57 @@
+# Checks `local-ci run` runs before a change is pushed.
+version = 1
+max_parallel = 2
+
+[github]
+enabled = true
+aggregate_context = "local/verify"
+
+[[steps]]
+id = "fmt"
+name = "cargo fmt"
+command = ["cargo", "fmt", "--all", "--check"]
+github_context = "local/fmt"
+
+[[steps]]
+id = "clippy"
+name = "cargo clippy"
+command = ["cargo", "clippy", "--workspace", "--all-targets", "--locked", "--", "-D", "warnings"]
+needs = ["fmt"]
+github_context = "local/clippy"
+
+[[steps]]
+id = "test"
+name = "cargo test"
+# Without the variable that would approve a changed look.
+command = ["env", "-u", "REXTOP_APPROVE_LOOK", "cargo", "test", "--workspace", "--locked"]
+needs = ["clippy"]
+github_context = "local/test"
+
+[[steps]]
+id = "speed"
+name = "speed"
+# Alone and in release mode: speed means nothing with debug checks or next to another build.
+command = ["cargo", "test", "--package", "look", "--release", "--locked", "fast"]
+needs = ["test", "windows", "freebsd", "scripts"]
+github_context = "local/speed"
+
+[[steps]]
+id = "windows"
+name = "Windows compiles"
+command = ["cargo", "clippy", "--workspace", "--target", "x86_64-pc-windows-gnu", "--locked", "--", "-D", "warnings"]
+needs = ["clippy"]
+github_context = "local/windows"
+
+[[steps]]
+id = "freebsd"
+name = "FreeBSD compiles"
+command = ["cargo", "clippy", "--workspace", "--target", "x86_64-unknown-freebsd", "--locked", "--", "-D", "warnings"]
+needs = ["clippy"]
+github_context = "local/freebsd"
+
+[[steps]]
+id = "scripts"
+name = "scripts"
+command = ["sh", "-c", "sh -n scripts/formula && sh -n scripts/release && python3 -c \"import ast; ast.parse(open('scripts/record-demo').read())\""]
+needs = ["fmt"]
+github_context = "local/scripts"
