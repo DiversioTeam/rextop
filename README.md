@@ -6,7 +6,7 @@ See what your coding agents left behind in memory, and what you can let go.
 
 Agents open browsers, start servers and fill the temporary folder. On a machine that
 never restarts, that adds up. rextop is for machines where agents run in
-[Rex](https://www.rexify.org). It shows
+[Rex](https://www.superlogical.com/rex). It shows
 
 - **what is likely finished**, and why we think so
 - **what we can't tell**, and what is not known about it
