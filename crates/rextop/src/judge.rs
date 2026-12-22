@@ -606,6 +606,7 @@ mod tests {
 
     #[test]
     fn an_agent_is_never_called_finished() {
+        let rex = || program(11, 1, "rex", "rex server", None);
         for (state, hours, cpu, expected) in [
             ("working", 1, 0.0, Verdict::InUse),
             ("working", 200, 0.0, Verdict::InUse),
@@ -618,9 +619,9 @@ mod tests {
         ] {
             let mut one = program(100, 11, "claude", "claude", Some("a"));
             one.cpu = cpu;
-            assert_eq!(verdict(&reading(vec![one], vec![("a", tab("Site", state, hours))]), "Site"), expected, "{state} {hours} {cpu}");
+            assert_eq!(verdict(&reading(vec![rex(), one], vec![("a", tab("Site", state, hours))]), "Site"), expected, "{state} {hours} {cpu}");
         }
-        let silent = reading(vec![program(100, 11, "codex", "codex", Some("a"))], vec![("a", tab("Quiet one", "", 0))]);
+        let silent = reading(vec![rex(), program(100, 11, "codex", "codex", Some("a"))], vec![("a", tab("Quiet one", "", 0))]);
         assert_eq!(verdict(&silent, "Quiet one"), Verdict::CantTell, "an agent that reports nothing");
     }
 

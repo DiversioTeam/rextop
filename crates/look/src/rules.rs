@@ -453,12 +453,12 @@ fn fast_even_when_collecting_is_slow() {
         }
     });
     let mut terminal = Terminal::new(TestBackend::new(200, 60)).expect("terminal");
-    let (mut slowest, mut began) = (Duration::ZERO, Instant::now());
+    let (mut times, mut began) = (vec![], Instant::now());
     let draws = drive(&mut terminal, Theme::Dark, &news, &newest, &asks, |begin| {
         if begin {
             began = Instant::now();
         } else {
-            slowest = slowest.max(began.elapsed());
+            times.push(began.elapsed());
         }
         Ok(())
     });
@@ -466,7 +466,10 @@ fn fast_even_when_collecting_is_slow() {
     let draws = draws.expect("drew");
     assert!((2..=202).contains(&draws), "drew {draws} times for 200 keys and one set of facts");
     let limit = if cfg!(debug_assertions) { 250 } else { 16 };
-    assert!(slowest < Duration::from_millis(limit), "slowest draw took {slowest:?}");
+    // A busy machine can pause any program, so a few slow draws prove nothing. One in twenty would.
+    times.sort();
+    let slow = times[times.len() * 19 / 20];
+    assert!(slow < Duration::from_millis(limit), "one in twenty draws took {slow:?} or longer");
 }
 
 /// Every page is compared before failing, so one change can't hide another.
