@@ -19,3 +19,7 @@ Rules:
 - It stays open for weeks: under 1% of one core, and nothing left behind when it ends.
 - `scripts/record-demo` makes the recording in the README again after the look changed.
 - This repository is public. Sample data is invented: no real names, paths or hosts.
+
+Releasing, only when the owner asks: set the version in `Cargo.toml`, merge, and push the
+tag `vX.Y.Z`. That builds a draft release. Publish it, then put the output of
+`scripts/formula X.Y.Z` into `Formula/rextop.rb` of `DiversioTeam/homebrew-tap`.

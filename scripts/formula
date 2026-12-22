@@ -1,0 +1,53 @@
+#!/bin/sh
+# Prints the Homebrew formula for a published release. Usage: scripts/formula 0.1.0
+set -eu
+version=$1
+address=https://github.com/DiversioTeam/rextop/releases/download/v$version
+folder=$(mktemp -d)
+
+file() { echo "rextop-v$version-$1.tar.gz"; }
+sum() {
+    curl -fsSL -o "$folder/$1" "$address/$(file "$1")"
+    shasum -a 256 "$folder/$1" | cut -d' ' -f1
+}
+mac_arm=$(sum aarch64-apple-darwin)
+mac_intel=$(sum x86_64-apple-darwin)
+linux_arm=$(sum aarch64-unknown-linux-musl)
+linux_intel=$(sum x86_64-unknown-linux-musl)
+
+cat <<EOF
+class Rextop < Formula
+  desc "See what your coding agents left behind in memory, and what you can let go"
+  homepage "https://github.com/DiversioTeam/rextop"
+  version "$version"
+  license "MIT"
+
+  on_macos do
+    if Hardware::CPU.arm?
+      url "$address/$(file aarch64-apple-darwin)"
+      sha256 "$mac_arm"
+    else
+      url "$address/$(file x86_64-apple-darwin)"
+      sha256 "$mac_intel"
+    end
+  end
+
+  on_linux do
+    if Hardware::CPU.arm?
+      url "$address/$(file aarch64-unknown-linux-musl)"
+      sha256 "$linux_arm"
+    else
+      url "$address/$(file x86_64-unknown-linux-musl)"
+      sha256 "$linux_intel"
+    end
+  end
+
+  def install
+    bin.install "rextop"
+  end
+
+  test do
+    assert_match version.to_s, shell_output("#{bin}/rextop --version")
+  end
+end
+EOF

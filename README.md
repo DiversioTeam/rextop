@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/logo/rextop-512.png" alt="rextop logo" width="180" />
+</p>
+
 # rextop
 
 See what your coding agents left behind in memory, and what you can let go.
@@ -27,16 +31,15 @@ copy the brief, or print it:
 rextop --brief
 ```
 
-## Try it
-
-It needs [Rust](https://rustup.rs) 1.96 or later.
+## Install
 
 ```sh
-git clone https://github.com/DiversioTeam/rextop
-cd rextop
-cargo run --release              # this machine
-cargo run --release -- --sample  # invented data
+brew install diversioteam/tap/rextop
+rextop
 ```
+
+`rextop --sample` opens it with invented data. To build it yourself you need
+[Rust](https://rustup.rs) 1.96 or later: `cargo run --release`.
 
 | Key | |
 | --- | --- |
