@@ -486,7 +486,7 @@ fn compare_with_approved(pages: &[(&str, String)]) {
             different += &format!("{name} no longer looks as approved.\n\nNow:\n{now}\nApproved:\n{approved}\n");
         }
     }
-    assert!(!approving, "saved as the approved look. Show the owner, then run ./check");
+    assert!(!approving, "saved as the approved look. Show the owner, then run local-ci run");
     assert!(different.is_empty(), "{different}");
 }
 
