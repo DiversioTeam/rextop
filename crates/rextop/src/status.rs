@@ -97,6 +97,14 @@ pub fn machines_text(all: &[(String, bool, bool, Option<Memory>)], rex_answered:
 }
 
 #[cfg(test)]
+pub(crate) fn sample() -> (Reading, Judged) {
+    let facts = crate::sample::facts();
+    let reading =
+        Reading { now: 1, name: "studio".into(), memory: facts.memory(), swap_kb: (0, 0), processes: vec![], rex_started: 0, tabs: None, temp: Some(vec![]) };
+    (reading, Judged { facts, sources: std::collections::BTreeMap::new() })
+}
+
+#[cfg(test)]
 mod tests {
     #[test]
     fn unknown_machines_are_not_no_machines() {
@@ -105,12 +113,4 @@ mod tests {
         assert!(super::machines_text(&here, false).contains("not known"));
         assert!(!super::machines_text(&here, true).contains("not known"));
     }
-}
-
-#[cfg(test)]
-pub(crate) fn sample() -> (Reading, Judged) {
-    let facts = crate::sample::facts();
-    let reading =
-        Reading { now: 1, name: "studio".into(), memory: facts.memory(), swap_kb: (0, 0), processes: vec![], rex_started: 0, tabs: None, temp: Some(vec![]) };
-    (reading, Judged { facts, sources: std::collections::BTreeMap::new() })
 }
