@@ -16,14 +16,14 @@ use crate::collect::{Collector, Latest, Look, MEMORY_EVERY};
 use crate::command::{self, Door, Rex};
 
 /// What both sides must agree on. Counts up when the facts change their shape.
-pub const VERSION: u64 = 1;
+pub const VERSION: u64 = 2;
 /// Something is said at least this often, so silence means the connection is gone.
 pub const HEARTBEAT: Duration = Duration::from_secs(20);
 /// After the last viewer left.
 const LINGER: Duration = Duration::from_secs(60);
 
 /// Reading very many temporary files takes this long at most.
-const COUNTING: Duration = Duration::from_secs(45);
+pub const COUNTING: Duration = Duration::from_secs(45);
 
 struct Viewer {
     stream: Arc<Mutex<UnixStream>>,

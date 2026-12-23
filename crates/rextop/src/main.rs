@@ -21,7 +21,7 @@ fn wrong(text: String) -> Failure {
 }
 
 /// The options after a command.
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct Options {
     json: bool,
     machine: Option<String>,
@@ -32,13 +32,19 @@ struct Options {
 
 fn options(command: &str, words: &[String]) -> Result<Options, Failure> {
     let mut found = Options::default();
+    // `--machine=NAME` is the same as `--machine NAME`.
+    let words: Vec<String> = words
+        .iter()
+        .flat_map(|word| word.strip_prefix("--machine=").map_or_else(|| vec![word.clone()], |name| vec!["--machine".to_owned(), name.to_owned()]))
+        .collect();
     let mut words = words.iter();
     while let Some(word) = words.next() {
         match word.as_str() {
             "--help" | "-h" => found.help = true,
             "--json" if ["status", "machines"].contains(&command) => found.json = true,
             "--machine" if ["status", "brief"].contains(&command) => {
-                found.machine = Some(words.next().cloned().ok_or_else(|| wrong("--machine needs a name. `rextop machines` lists them".to_owned()))?);
+                let name = words.next().filter(|name| !name.is_empty() && !name.starts_with('-'));
+                found.machine = Some(name.cloned().ok_or_else(|| wrong("--machine needs a name. `rextop machines` lists them".to_owned()))?);
             }
             _ if command == "help" && found.rest.is_empty() && !word.starts_with('-') => found.rest.push(word.clone()),
             _ => return Err(wrong(format!("{command} has no option {word}. See `rextop help {command}`"))),
@@ -62,6 +68,18 @@ fn here(look: Look) -> Result<String, Failure> {
     text.ok_or_else(|| Failure("This machine can't be read".to_owned(), 1))
 }
 
+/// Text from another machine, made there for somebody on that machine.
+fn from(name: &str, look: Look, text: &str) -> String {
+    let text = text.replace("`rextop brief`", &format!("`rextop brief --machine {name}`"));
+    match look {
+        Look::Json | Look::Text => text,
+        Look::Brief => format!(
+            "This is about {name}, which is another machine than the one you run on. Do and check everything there, for example with\n\
+             `rex -S {name}`. Tabs, program numbers and paths below exist only there.\n\n{text}"
+        ),
+    }
+}
+
 fn look_at(machine: Option<&str>, look: Look) -> Result<String, Failure> {
     match machine {
         None => here(look),
@@ -69,16 +87,7 @@ fn look_at(machine: Option<&str>, look: Look) -> Result<String, Failure> {
         #[cfg(unix)]
         Some(name) => {
             let text = rextop::fleet::look_at(name, look).map_err(|text| Failure(text, 1))?;
-            // The brief was written over there, where an agent would be on that machine.
-            let first = format!("This is about {name}, which is another machine than the one you run on. Do and check everything there, for example with");
-            Ok(if look == Look::Brief {
-                format!(
-                    "{first}\n`rex -S {name}`. Tabs, program numbers and paths below exist only there.\n\n{}",
-                    text.replace("`rextop brief`", &format!("`rextop brief --machine {name}`"))
-                )
-            } else {
-                text
-            })
+            Ok(from(name, look, &text))
         }
         #[cfg(not(unix))]
         Some(_) => Err(Failure("Other machines can't be seen from Windows".to_owned(), 1)),
@@ -86,12 +95,9 @@ fn look_at(machine: Option<&str>, look: Look) -> Result<String, Failure> {
 }
 
 fn machines(json: bool) -> Result<String, Failure> {
+    let here = (machine_name(), true, true, Some(rextop::processes::Processes::new()?.memory().0));
     #[cfg(unix)]
-    let others = std::thread::spawn(rextop::fleet::machines);
-    let memory = status::read_memory(&serde_json::from_str(&here(Look::Json)?).unwrap_or_default());
-    let here = (machine_name(), true, true, memory);
-    #[cfg(unix)]
-    let others = others.join().unwrap_or_default();
+    let others = rextop::fleet::machines();
     #[cfg(not(unix))]
     let others = None::<Vec<_>>;
     let answered = others.is_some();
@@ -167,4 +173,33 @@ fn main() -> ExitCode {
     // Nobody is left to tell when this fails too.
     let _ = look::complain(&text);
     ExitCode::from(status)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(line: &str) -> Result<Options, u8> {
+        let words: Vec<String> = line.split(' ').map(str::to_owned).collect();
+        options(&words[0], &words[1..]).map_err(|Failure(_, status)| status)
+    }
+
+    #[test]
+    fn options_are_understood_or_refused() {
+        for line in ["status --machine studio --json", "status --json --machine=studio"] {
+            let found = parse(line).expect(line);
+            assert_eq!((found.machine.as_deref(), found.json), (Some("studio"), true), "{line}");
+        }
+        for line in ["status --machine", "status --machine --json", "status --machine=", "brief --json", "machines --machine x", "status extra", "version x"] {
+            assert_eq!(parse(line).err(), Some(2), "{line}");
+        }
+        assert!(parse("help status").is_ok_and(|found| found.rest == ["status"]));
+    }
+
+    #[test]
+    fn text_from_another_machine_points_back_to_it() {
+        for look in [Look::Text, Look::Brief] {
+            assert!(from("studio", look, "Run `rextop brief`").contains("Run `rextop brief --machine studio`"));
+        }
+    }
 }

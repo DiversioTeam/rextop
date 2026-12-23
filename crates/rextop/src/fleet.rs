@@ -14,7 +14,7 @@ use crate::collect::{Collector, Latest, Look};
 use crate::command::{Listener, Rex};
 use crate::history::folder;
 use crate::rex::Listeners;
-use crate::serve::{HEARTBEAT, VERSION, say};
+use crate::serve::{COUNTING, HEARTBEAT, VERSION, say};
 
 /// Between two looks at Rex's list of machines, and at one that is off.
 const LOOK_AGAIN: Duration = Duration::from_secs(60);
@@ -107,6 +107,15 @@ impl Host {
             }
         }
         None
+    }
+
+    /// Connects for one question only.
+    fn once<T>(&self, question: &Value, patience: Duration, pick: impl Fn(&Value) -> Option<Option<T>>) -> Option<T> {
+        let tunnels = Listeners::default();
+        let (stream, lines) = self.greet().or_else(|| self.open(&tunnels))?;
+        say(&stream, question).ok()?;
+        read_until(&stream, lines, patience, pick)
+        // The way there ends with `tunnels`.
     }
 
     fn follow(&self, stream: UnixStream, lines: Conversation) {
@@ -218,16 +227,22 @@ pub fn look_at(label: &str, look: Look) -> Result<String, String> {
         return Err(format!("Rex knows no machine called {label}. `rextop machines` lists them"));
     }
     let host = find(label).ok_or_else(|| format!("Rex doesn't answer on {label}"))?;
-    let tunnels = Listeners::default();
-    let ask = || {
-        let (stream, lines) = host.greet().or_else(|| host.open(&tunnels))?;
-        say(&stream, &json!({"want": look.word()})).ok()?;
-        let answers = lines.map_while(Result::ok).filter_map(|line| serde_json::from_str::<Value>(&line).ok());
-        answers.into_iter().find_map(|message| message["text"].as_str().map(str::to_owned))
-    };
-    let text = ask();
-    tunnels.end();
+    // A null text means that it could not be found out in time, so that ends the wait too.
+    let text = host.once(&json!({"want": look.word()}), COUNTING + ANSWER, |message| Some(message.get("text")?.as_str().map(str::to_owned)));
     text.ok_or_else(|| format!("rextop doesn't answer on {label}. It needs this version of rextop and an open Rex session there"))
+}
+
+/// Reads until `pick` finds what it needs, or until there is no time left. News alone never keeps it waiting.
+fn read_until<T>(stream: &UnixStream, lines: Conversation, patience: Duration, pick: impl Fn(&Value) -> Option<Option<T>>) -> Option<T> {
+    let start = Instant::now();
+    for line in lines.map_while(Result::ok) {
+        if let Some(found) = pick(&serde_json::from_str(&line).unwrap_or_default()) {
+            return found;
+        }
+        let left = patience.checked_sub(start.elapsed()).filter(|left| !left.is_zero())?;
+        stream.set_read_timeout(Some(left)).ok()?;
+    }
+    None
 }
 
 /// Every machine once: name, whether it is on, and its memory if rextop answers there. `None` when Rex can't be asked.
@@ -241,13 +256,15 @@ pub fn machines() -> Option<Vec<(String, bool, Option<Memory>)>> {
     });
     let mut known: BTreeSet<_> = here.into_iter().collect();
     let once: Vec<_> = found.into_iter().filter(|(_, host)| host.as_ref().is_none_or(|host| known.insert(host.socket.clone()))).collect();
-    let memory = |label: &str| {
-        let text = look_at(label, Look::Json).ok()?;
-        crate::status::read_memory(&serde_json::from_str(&text).ok()?)
+    // The first facts have the memory already, long before all temporary files are counted.
+    let memory = |host: &Host| {
+        host.once(&Value::Null, ANSWER, |message| {
+            let facts: Facts = serde_json::from_value(message.get("facts")?.clone()).ok()?;
+            Some(Some(facts.memory()))
+        })
     };
     Some(thread::scope(|scope| {
-        let asked: Vec<_> =
-            once.iter().map(|(label, host)| scope.spawn(move || (label.clone(), host.is_some(), host.as_ref().and_then(|_| memory(label))))).collect();
+        let asked: Vec<_> = once.iter().map(|(label, host)| scope.spawn(move || (label.clone(), host.is_some(), host.as_ref().and_then(memory)))).collect();
         asked.into_iter().filter_map(|one| one.join().ok()).collect()
     }))
 }
@@ -410,6 +427,31 @@ mod tests {
             listening.hear(&json!({"reply": {"note": "Copied over there", "copy": "text"}, "id": id}).to_string());
         });
         assert_eq!(fleet.answer(&copy, &Name::fit("far")).expect("reply").copy.as_deref(), Some("text"));
+    }
+
+    #[test]
+    fn one_question_never_waits_forever() {
+        let ask = |answers: &'static str, patience: u64| {
+            let (here, there) = UnixStream::pair().expect("pair");
+            let lines = BufReader::new(here.try_clone().expect("clone")).lines();
+            thread::spawn(move || {
+                say(&there, &json!({"memory": 1})).expect("said");
+                if !answers.is_empty() {
+                    say(&there, &serde_json::from_str(answers).expect("json")).expect("said");
+                }
+                // Like a helper that stays connected and has other news.
+                while say(&there, &json!({"memory": 2})).is_ok() {
+                    thread::sleep(Duration::from_millis(20));
+                }
+            });
+            let start = Instant::now();
+            let found = read_until(&here, lines, Duration::from_millis(patience), |message| Some(message.get("text")?.as_str().map(str::to_owned)));
+            assert!(start.elapsed() < Duration::from_secs(5));
+            found
+        };
+        assert_eq!(ask(r#"{"text": "all fine"}"#, 60_000).as_deref(), Some("all fine"));
+        assert_eq!(ask(r#"{"text": null}"#, 60_000), None, "null is an answer");
+        assert_eq!(ask("", 100), None, "an older rextop never answers");
     }
 
     #[test]

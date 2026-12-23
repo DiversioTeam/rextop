@@ -61,13 +61,6 @@ pub fn status(reading: &Reading, judged: &Judged) -> Value {
     })
 }
 
-/// The memory out of a status from another machine.
-#[must_use]
-pub fn read_memory(status: &Value) -> Option<Memory> {
-    let mb = |key: &str| status["memory"][key].as_f64().and_then(|gb| format!("{:.0}", gb * 1000.0).parse().ok());
-    Some(Memory { total_mb: mb("total_gb")?, free_mb: mb("free_gb")?, waiting: status["memory"]["waiting"].as_bool()?, minutes_old: 0 })
-}
-
 /// Why the other machines are unknown. Agents often run where they may not reach Rex.
 pub const NO_REX: &str = "Rex can't be asked, so the other machines are not known. Either `rex` isn't installed, or this program runs where it may not reach Rex, such as a sandbox. Check with `rex hosts`";
 
@@ -106,6 +99,27 @@ pub(crate) fn sample() -> (Reading, Judged) {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use crate::reading::{Agent, Tab};
+
+    #[test]
+    fn every_kind_of_place_is_as_the_manual_says() {
+        let mut reading = sample().0;
+        let agent = Agent { resume: vec!["claude".into(), "--resume".into()], folder: "/work".into(), ..Agent::default() };
+        let tab = |agent| Tab { label: "A long name that isn't cut".into(), agent, ..Tab::default() };
+        reading.tabs = Some([("a".to_owned(), tab(Some(agent))), ("b".to_owned(), tab(None))].into());
+        let manual = include_str!("../../../docs/manual.md");
+        let sources = [Source::Tab("a".into()), Source::Program(4242, 7), Source::Temp("shots".into(), vec!["/tmp/shots-1".into()], true)];
+        for source in &sources {
+            let place = place(Some(source), &reading);
+            let line = manual.lines().find(|line| line.contains(&format!("`{{\"kind\": {},", place["kind"]))).expect("in the manual");
+            assert!(place.as_object().expect("object").keys().all(|key| line.contains(&format!("\"{key}\""))), "{line}");
+        }
+        assert_eq!(place(Some(&sources[0]), &reading)["resume"]["folder"], "/work");
+        assert_eq!(place(Some(&Source::Tab("b".into())), &reading)["resume"], Value::Null);
+        assert_eq!(place(None, &reading), Value::Null);
+    }
+
     #[test]
     fn unknown_machines_are_not_no_machines() {
         let here = [("studio".to_owned(), true, true, None)];
