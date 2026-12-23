@@ -235,6 +235,7 @@ pub fn look_at(label: &str, look: Look) -> Result<String, String> {
 /// Reads until `pick` finds what it needs, or until there is no time left. News alone never keeps it waiting.
 fn read_until<T>(stream: &UnixStream, lines: Conversation, patience: Duration, pick: impl Fn(&Value) -> Option<Option<T>>) -> Option<T> {
     let start = Instant::now();
+    stream.set_read_timeout(Some(patience)).ok()?;
     for line in lines.map_while(Result::ok) {
         if let Some(found) = pick(&serde_json::from_str(&line).unwrap_or_default()) {
             return found;
@@ -452,6 +453,13 @@ mod tests {
         assert_eq!(ask(r#"{"text": "all fine"}"#, 60_000).as_deref(), Some("all fine"));
         assert_eq!(ask(r#"{"text": null}"#, 60_000), None, "null is an answer");
         assert_eq!(ask("", 100), None, "an older rextop never answers");
+
+        let (here, _silent) = UnixStream::pair().expect("pair");
+        let lines = BufReader::new(here.try_clone().expect("clone")).lines();
+        here.set_read_timeout(Some(Duration::from_secs(60))).expect("set");
+        let start = Instant::now();
+        assert_eq!(read_until(&here, lines, Duration::from_millis(100), |_| Some(Some(()))), None);
+        assert!(start.elapsed() < Duration::from_secs(5), "one that says nothing at all");
     }
 
     #[test]
