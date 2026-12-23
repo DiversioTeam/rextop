@@ -30,7 +30,7 @@ pub enum Rex<'a> {
     Show(&'a str, &'a str),
     /// The Rex apps and other programs that are connected.
     Clients,
-    /// The same for one session.
+    /// The same for one session. Rex also takes the ID of a terminal in it.
     ClientsOf(&'a str),
     /// Shows a tab in one of these apps: app, session, tab.
     ShowIn(&'a str, &'a str, &'a str),

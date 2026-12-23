@@ -105,6 +105,11 @@ impl Host {
         }
     }
 
+    /// What its tunnel is listed under. The name alone won't do: when it leads to another machine now, that one has a tunnel too.
+    fn tunnel(&self) -> String {
+        format!("{} {}", self.label, self.socket.display())
+    }
+
     /// Connects when somebody with the same version answers.
     fn greet(&self) -> Option<(UnixStream, Conversation)> {
         let stream = UnixStream::connect(&self.socket).ok()?;
@@ -122,7 +127,7 @@ impl Host {
         let session = sessions["sessions"][0]["session_id"].as_str()?;
         // The way there needs a moment too, so it comes first. Listed at once, so it ends with rextop whenever that is.
         let tunnel = Listener::forward(&self.label, session, &self.socket)?;
-        tunnels.change(|all| _ = all.insert(self.label.clone(), tunnel))?;
+        tunnels.change(|all| _ = all.insert(self.tunnel(), tunnel))?;
         Rex::Serve(session).ask_on(&self.label)?;
         let start = Instant::now();
         while start.elapsed() < START {
@@ -179,7 +184,7 @@ impl Host {
                 self.follow(stream, lines, bell);
                 wait = FIRST_RETRY;
             }
-            if tunnels.change(|all| _ = all.remove(&self.label)).is_none() {
+            if tunnels.change(|all| _ = all.remove(&self.tunnel())).is_none() || self.is_gone() {
                 return;
             }
             let off = Rex::Server.ask_on(&self.label).is_none();
@@ -196,6 +201,9 @@ impl Host {
 
     /// Shows a tab of that machine in the Rex app the owner is looking at now. Only when there is no doubt which app that is.
     fn bring(&self, place: &Place) -> Option<()> {
+        if place.window.is_empty() {
+            return None;
+        }
         let block = std::env::var("REX_BLOCK").ok()?;
         let app = same_app(&Rex::ClientsOf(&block).ask()?, &Rex::Clients.ask_on(&self.label)?)?;
         Rex::ShowIn(&app, &place.session, &place.window).run_on(&self.label).map(|_| ())
@@ -333,10 +341,7 @@ impl Finder {
 
     /// Takes over what Rex said about names and machines.
     fn learn(&mut self, found: Vec<(String, String)>, labels: &[String]) {
-        // A name can lead to another machine than last time.
-        let moved = |label: &String| found.iter().any(|(name, machine)| name == label && self.known.get(label).is_some_and(|known| known != machine));
-        let stay: Vec<String> = labels.iter().filter(|label| !moved(label)).cloned().collect();
-        self.forget(&stay);
+        self.forget_moved(&found, labels);
         for (label, machine) in found {
             if !self.labels.contains(&label) {
                 self.add(&label, &machine);
@@ -347,6 +352,13 @@ impl Finder {
         if std::mem::replace(&mut *lock(&self.off), off.clone()) != off {
             self.bell.send(()).unwrap_or_default();
         }
+    }
+
+    /// A name can lead to another machine than last time.
+    fn forget_moved(&mut self, found: &[(String, String)], labels: &[String]) {
+        let moved = |label: &String| found.iter().any(|(name, machine)| name == label && self.known.get(label).is_some_and(|known| known != machine));
+        let stay: Vec<String> = labels.iter().filter(|label| !moved(label)).cloned().collect();
+        self.forget(&stay);
     }
 
     /// Lets go of the machines that were taken out of Rex.
@@ -630,8 +642,13 @@ mod tests {
         finder.learn(vec![("studio".to_owned(), "a".to_owned())], &["studio".to_owned(), "attic".to_owned()]);
         assert!(!old.is_gone(), "still the same");
         assert_eq!(*lock(&finder.off), [Name::fit("attic")], "one that never answered is not left out");
+        finder.forget_moved(&[("studio".to_owned(), "b".to_owned())], &["studio".to_owned()]);
+        assert!(old.is_gone(), "the name leads to another machine now");
+        let new = finder.new_one("studio", "b").expect("the other machine");
+        assert_ne!(old.tunnel(), new.tunnel(), "the old one must not end the way to the new one");
+        lock(&finder.hosts).push(new);
         finder.forget(&[]);
-        assert!(old.is_gone() && finder.sure.is_empty() && finder.machines.is_empty());
+        assert!(finder.sure.is_empty() && finder.machines.is_empty());
     }
 
     #[test]

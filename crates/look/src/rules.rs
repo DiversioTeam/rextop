@@ -169,6 +169,26 @@ fn any_number_of_machines_leaves_room_for_the_list() {
 }
 
 #[test]
+fn long_names_and_states_leave_room_for_the_number_of_hidden_machines() {
+    let mut facts = facts();
+    let memory = |free_mb, minutes_old| Memory { free_mb, minutes_old, ..facts.machine.memory };
+    let seen = |memory| State::Seen { memory, finished_mb: 123_456 };
+    let states = [State::Silent, State::Connecting, seen(memory(8_000, 0)), seen(memory(900, 0)), seen(memory(900, 60 * 47))];
+    for state in states {
+        for count in [1, 12, 120] {
+            facts.machine.others = (0..count).map(|n| crate::Other { name: Name::fit(&format!("{n:03} a very long name")), state }).collect();
+            for place in [0, 1, count] {
+                facts.place = place;
+                for (width, height) in SIZES {
+                    let picture = at(&facts, width, height, &[]).1;
+                    assert!(picture.0.iter().all(|line| line.width() <= width), "{width}x{height} {state:?}\n{}", picture.text());
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn an_old_reading_says_nothing_about_marks() {
     let (mut view, _) = at(&facts(), 80, 24, &[Key::Space]);
     let old = in_every_health().last().expect("old");

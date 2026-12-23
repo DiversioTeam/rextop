@@ -121,8 +121,13 @@ fn machines(facts: &Facts, width: usize, height: usize) -> Vec<Line> {
     let room = (height.saturating_sub(16) / 2).max(2);
     let top = (place + 1).saturating_sub(room);
     let hidden = all.len().saturating_sub(room);
+    let more = match hidden {
+        0 => String::new(),
+        _ if width >= NARROW => format!(" {hidden} more  "),
+        _ => format!(" +{hidden}  "),
+    };
     // The longest state and the number of hidden ones always fit beside the name.
-    let names = all.iter().map(|one| one.name.as_str().width()).max().unwrap_or(0).min(if width >= NARROW { 20 } else { width - 29 });
+    let names = all.iter().map(|one| one.name.as_str().width()).max().unwrap_or(0).min(if width >= NARROW { 20 } else { width - 26 - more.width().max(3) });
     let states = all.iter().enumerate().skip(top).take(room).map(|(n, one)| {
         let (tone, sign, state) = match one.state {
             State::Seen { memory, .. } => {
@@ -141,7 +146,9 @@ fn machines(facts: &Facts, width: usize, height: usize) -> Vec<Line> {
             State::Seen { memory, finished_mb } if width >= NARROW && !matches!(memory.health(), Health::LastSeen(_)) => {
                 let (tone, text) =
                     if finished_mb > 0 { (Tone::Done, size(finished_mb) + " likely finished") } else { (Tone::Dim, "nothing likely finished".to_owned()) };
-                (here, line.add(Tone::Dim, of_total(memory, &state)), Some((tone, text)))
+                let total = of_total(memory, &state);
+                let line = if line.width() + total.width() + more.width() <= width { line.add(Tone::Dim, total) } else { line };
+                (here, line, Some((tone, text)))
             }
             _ => (here, line, None),
         }
@@ -150,11 +157,7 @@ fn machines(facts: &Facts, width: usize, height: usize) -> Vec<Line> {
     let column = states.iter().filter(|(_, _, holds)| holds.is_some()).map(|(_, line, _)| line.width()).max().unwrap_or(0) + 5;
     let last = states.len().saturating_sub(1);
     let lines = states.into_iter().enumerate().map(|(n, (here, line, holds))| {
-        let more = match n == last && hidden > 0 {
-            true if width >= NARROW => format!("{hidden} more  "),
-            true => format!("+{hidden}  "),
-            false => String::new(),
-        };
+        let more = if n == last { more.trim_start() } else { "" };
         let line = match holds {
             Some((tone, text)) if column + text.width() + more.width() < width => line.pad(column).add(tone, text),
             _ => line,
