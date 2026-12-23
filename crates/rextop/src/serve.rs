@@ -15,8 +15,8 @@ use serde_json::{Value, json};
 use crate::collect::{Collector, Latest, Look, MEMORY_EVERY};
 use crate::command::{self, Door, Rex};
 
-/// What both sides must agree on. Counts up when the facts change their shape.
-pub const VERSION: u64 = 2;
+/// What both sides must agree on. Counts up when anything they send each other changes.
+pub const VERSION: u64 = 3;
 /// Something is said at least this often, so silence means the connection is gone.
 pub const HEARTBEAT: Duration = Duration::from_secs(20);
 /// After the last viewer left.
