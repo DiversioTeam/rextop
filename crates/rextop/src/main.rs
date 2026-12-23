@@ -67,7 +67,12 @@ fn look_at(machine: Option<&str>, look: Look) -> Result<String, Failure> {
         None => here(look),
         Some(name) if name == machine_name() => here(look),
         #[cfg(unix)]
-        Some(name) => rextop::fleet::look_at(name, look).map_err(|text| Failure(text, 1)),
+        Some(name) => {
+            let text = rextop::fleet::look_at(name, look).map_err(|text| Failure(text, 1))?;
+            // The brief was written over there, where an agent would be on that machine.
+            let first = format!("This is about {name}, which is another machine than the one you run on. Do and check everything there, for example with");
+            Ok(if look == Look::Brief { format!("{first}\n`rex -S {name}`. Tabs, program numbers and paths below exist only there.\n\n{text}") } else { text })
+        }
         #[cfg(not(unix))]
         Some(_) => Err(Failure("Other machines can't be seen from Windows".to_owned(), 1)),
     }

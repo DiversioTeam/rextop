@@ -28,8 +28,21 @@ agent checks everything again and asks you before it changes anything. You can a
 copy the brief, or print it:
 
 ```sh
-rextop --brief
+rextop brief
 ```
+
+## For agents
+
+Everything on screen is also there as text and JSON, for this machine and the others:
+
+```sh
+rextop status --json
+rextop status --machine NAME
+rextop machines
+```
+
+`rextop help` is short. `rextop manual` is the full reference with every JSON field, exit
+status and limit. It is inside the program, so an agent needs nothing else.
 
 ## All your machines
 
@@ -48,7 +61,7 @@ brew install diversioteam/tap/rextop
 rextop
 ```
 
-`rextop --sample` opens it with invented data. To build it yourself you need
+`rextop sample` opens it with invented data. To build it yourself you need
 [Rust](https://rustup.rs) 1.96 or later: `cargo run --release`.
 
 | Key | |

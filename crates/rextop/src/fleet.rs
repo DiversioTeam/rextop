@@ -38,7 +38,9 @@ struct Link {
     seen: Option<(Facts, SystemTime)>,
     /// To ask for something. `None` while there is no connection.
     stream: Option<UnixStream>,
-    reply: Option<mpsc::Sender<Reply>>,
+    reply: Option<(u64, mpsc::Sender<Reply>)>,
+    /// Counts the questions, so a late answer isn't taken for the next one.
+    asked: u64,
 }
 
 struct Host {
@@ -70,7 +72,9 @@ impl Host {
         } else if let (Ok(memory), Some((facts, heard))) = (serde_json::from_value::<Memory>(message["memory"].take()), &mut link.seen) {
             facts.remember(memory);
             *heard = SystemTime::now();
-        } else if let (Ok(reply), Some(waiting)) = (serde_json::from_value(message["reply"].take()), &link.reply) {
+        } else if let (Ok(reply), Some((id, waiting))) = (serde_json::from_value(message["reply"].take()), &link.reply)
+            && message["id"] == *id
+        {
             waiting.send(reply).unwrap_or_default();
         }
     }
@@ -137,8 +141,10 @@ impl Host {
     fn ask(&self, ask: &Ask) -> Option<Reply> {
         let (send, receive) = mpsc::channel();
         let mut link = lock(&self.link);
-        say(link.stream.as_ref()?, &json!({"ask": ask})).ok()?;
-        link.reply = Some(send);
+        link.asked += 1;
+        let id = link.asked;
+        say(link.stream.as_ref()?, &json!({"ask": ask, "id": id})).ok()?;
+        link.reply = Some((id, send));
         drop(link);
         receive.recv_timeout(ANSWER).ok()
     }
@@ -386,7 +392,9 @@ mod tests {
         thread::spawn(move || {
             let asked = BufReader::new(far_end).lines().next().expect("line").expect("text");
             assert!(asked.contains("CopyBrief"), "{asked}");
-            listening.hear(r#"{"reply":{"note":"Copied over there","copy":"text"}}"#);
+            listening.hear(r#"{"reply":{"note":"An older answer","copy":"wrong"},"id":0}"#);
+            let id = &serde_json::from_str::<Value>(&asked).expect("json")["id"];
+            listening.hear(&json!({"reply": {"note": "Copied over there", "copy": "text"}, "id": id}).to_string());
         });
         assert_eq!(fleet.answer(&copy, &Name::fit("far")).expect("reply").copy.as_deref(), Some("text"));
     }
