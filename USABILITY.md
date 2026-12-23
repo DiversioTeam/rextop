@@ -64,3 +64,9 @@ that sleeps has a history. Not retried by a newcomer.
 
 Still open: a machine with marks doesn't show them on its line; nothing on screen says why files count as memory; a machine
 that isn't answering shows nothing of what it held, on purpose.
+
+Round 2, commit ff1eb28, real run against one other machine. Task 2: this machine after 0.34 s, eight starts of eight. The
+other after 1.3 to 1.6 s when nothing ran there, and 0.5 s within a minute of the last look. No line moved.
+
+Task 5, commit 1d334dc, ten minutes: 0.3% of one core, 0.9% with the `rex` programs it runs and the start, 17 MB at most.
+Not repeated on ff1eb28.
