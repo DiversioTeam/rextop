@@ -14,7 +14,7 @@ use crate::collect::{Collector, Latest, Look};
 use crate::command::{Listener, Rex};
 use crate::history::folder;
 use crate::rex::Listeners;
-use crate::serve::{HEARTBEAT, VERSION, close_forwards, say};
+use crate::serve::{HEARTBEAT, VERSION, say};
 
 /// Between two looks at Rex's list of machines, and at one that is off.
 const LOOK_AGAIN: Duration = Duration::from_secs(60);
@@ -23,6 +23,8 @@ const FIRST_RETRY: Duration = Duration::from_secs(20);
 const LAST_RETRY: Duration = Duration::from_secs(3600);
 /// For the program over there to start.
 const START: Duration = Duration::from_secs(15);
+/// For the first word, which needs no work.
+const HELLO: Duration = Duration::from_secs(5);
 /// For something the owner asked for.
 const ANSWER: Duration = Duration::from_secs(20);
 
@@ -82,10 +84,11 @@ impl Host {
     /// Connects when somebody with the same version answers.
     fn greet(&self) -> Option<(UnixStream, Conversation)> {
         let stream = UnixStream::connect(&self.socket).ok()?;
-        stream.set_read_timeout(Some(HEARTBEAT * 3)).ok()?;
+        stream.set_read_timeout(Some(HELLO)).ok()?;
         stream.set_write_timeout(Some(Duration::from_secs(5))).ok()?;
         let mut lines = BufReader::new(stream.try_clone().ok()?).lines();
         let hello: Value = serde_json::from_str(&lines.next()?.ok()?).ok()?;
+        stream.set_read_timeout(Some(HEARTBEAT * 3)).ok()?;
         (hello["rextop"] == VERSION).then_some((stream, lines))
     }
 
@@ -103,8 +106,6 @@ impl Host {
                 return Some(connected);
             }
         }
-        // Nobody is there to do it.
-        close_forwards(Some(&self.label), Some(&self.socket));
         None
     }
 
@@ -175,7 +176,8 @@ impl Finder {
 
     fn look(&mut self) -> Option<()> {
         let id = |status: &Value| status["host_id"].as_str().map(str::to_owned);
-        self.machines.insert(id(&Rex::Server.ask()?)?);
+        // Without Rex on this machine, the others can still be seen.
+        self.machines.extend(Rex::Server.ask().as_ref().and_then(id));
         let answer = Rex::Hosts.ask()?;
         for label in answer["hosts"].as_array()?.iter().filter_map(|host| host["host"]["label"].as_str()) {
             if self.labels.contains(label) {
@@ -200,9 +202,10 @@ fn find(label: &str) -> Option<Host> {
     Some(Host { label: label.to_owned(), name: Name::fit(label), socket: socket(machine), link: Mutex::default() })
 }
 
-fn labels() -> Vec<String> {
-    let answer = Rex::Hosts.ask().unwrap_or_default();
-    answer["hosts"].as_array().into_iter().flatten().filter_map(|host| host["host"]["label"].as_str().map(str::to_owned)).collect()
+/// What Rex calls the others. `None` when it can't be asked, which is not the same as none.
+fn labels() -> Option<Vec<String>> {
+    let answer = Rex::Hosts.ask()?;
+    Some(answer["hosts"].as_array()?.iter().filter_map(|host| host["host"]["label"].as_str().map(str::to_owned)).collect())
 }
 
 /// One look at another machine.
@@ -210,7 +213,8 @@ fn labels() -> Vec<String> {
 /// # Errors
 /// What went wrong, for the owner.
 pub fn look_at(label: &str, look: Look) -> Result<String, String> {
-    if !labels().iter().any(|known| known == label) {
+    let known = labels().ok_or_else(|| crate::status::NO_REX.to_owned())?;
+    if !known.iter().any(|known| known == label) {
         return Err(format!("Rex knows no machine called {label}. `rextop machines` lists them"));
     }
     let host = find(label).ok_or_else(|| format!("Rex doesn't answer on {label}"))?;
@@ -226,12 +230,13 @@ pub fn look_at(label: &str, look: Look) -> Result<String, String> {
     text.ok_or_else(|| format!("rextop doesn't answer on {label}. It needs this version of rextop and an open Rex session there"))
 }
 
-/// Every machine once: name, whether it is on, and its memory if rextop answers there.
+/// Every machine once: name, whether it is on, and its memory if rextop answers there. `None` when Rex can't be asked.
 #[must_use]
-pub fn machines() -> Vec<(String, bool, Option<Memory>)> {
+pub fn machines() -> Option<Vec<(String, bool, Option<Memory>)>> {
+    let labels = labels()?;
     let here = Rex::Server.ask().and_then(|status| status["host_id"].as_str().map(socket));
     let found: Vec<(String, Option<Host>)> = thread::scope(|scope| {
-        let asked: Vec<_> = labels().into_iter().map(|label| scope.spawn(move || (find(&label), label))).collect();
+        let asked: Vec<_> = labels.into_iter().map(|label| scope.spawn(move || (find(&label), label))).collect();
         asked.into_iter().filter_map(|one| one.join().ok()).map(|(host, label)| (label, host)).collect()
     });
     let mut known: BTreeSet<_> = here.into_iter().collect();
@@ -240,11 +245,11 @@ pub fn machines() -> Vec<(String, bool, Option<Memory>)> {
         let text = look_at(label, Look::Json).ok()?;
         crate::status::read_memory(&serde_json::from_str(&text).ok()?)
     };
-    thread::scope(|scope| {
+    Some(thread::scope(|scope| {
         let asked: Vec<_> =
             once.iter().map(|(label, host)| scope.spawn(move || (label.clone(), host.is_some(), host.as_ref().and_then(|_| memory(label))))).collect();
         asked.into_iter().filter_map(|one| one.join().ok()).collect()
-    })
+    }))
 }
 
 /// This machine and the others, one of them on screen.
@@ -317,8 +322,10 @@ impl Fleet {
                     words!(Fact, "No other machine has answered yet. Each needs this version of rextop")
                 });
             }
-            let at = names.iter().position(|name| *name == machine).unwrap_or(0);
-            *lock(&self.shown) = Some(names[(at + 1) % names.len()].clone());
+            // From the one chosen last, which may not be on screen yet.
+            let mut shown = lock(&self.shown);
+            let at = names.iter().position(|name| *name == shown.as_ref().unwrap_or(machine)).unwrap_or(0);
+            *shown = Some(names[(at + 1) % names.len()].clone());
             return None;
         }
         match hosts.iter().find(|host| host.name == *machine) {
@@ -360,6 +367,12 @@ mod tests {
             assert_eq!(fleet.answer(&Ask::NextMachine, facts.name()), None);
         }
         assert_eq!(seen, ["desk", "near", "far", "desk"]);
+
+        // Now "near" is chosen. Two quick presses, before the screen has caught up.
+        for _ in 0..2 {
+            let _ = fleet.answer(&Ask::NextMachine, &Name::fit("desk"));
+        }
+        assert_eq!(name(&fleet.facts(sample::facts())), "desk");
     }
 
     #[test]

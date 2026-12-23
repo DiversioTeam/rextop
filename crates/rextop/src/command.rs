@@ -112,30 +112,54 @@ pub fn socket() -> Option<PathBuf> {
     Some(crate::history::home()?.join(SOCKET))
 }
 
-/// Starts to listen there, in a folder only the owner may open. `None` when another rextop already does.
-///
-/// # Errors
-/// When there is no place for it.
+/// Rextop's end of the connections to this machine.
 #[cfg(unix)]
-pub fn listen() -> std::io::Result<Option<UnixListener>> {
-    use std::os::unix::fs::{DirBuilderExt as _, FileTypeExt as _, OpenOptionsExt as _, PermissionsExt as _};
-    let path = socket().ok_or(std::io::ErrorKind::NotFound)?;
-    let folder = path.parent().unwrap_or(&path);
-    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(folder)?;
-    // Two that start at once would take the socket from each other. Held until this function ends.
-    let lock = std::fs::OpenOptions::new().create(true).append(true).mode(0o600).open(path.with_extension("lock"))?;
-    lock.lock()?;
-    if UnixStream::connect(&path).is_ok() {
-        return Ok(None);
+pub struct Door {
+    /// Where viewers come in.
+    pub listener: UnixListener,
+    path: PathBuf,
+    /// Held as long as this door exists, and let go by the system however rextop ends.
+    _lock: std::fs::File,
+}
+
+#[cfg(unix)]
+impl Door {
+    /// Opens the only one there is, in a folder only the owner may open. `None` when another rextop already has it.
+    ///
+    /// # Errors
+    /// When there is no place for it.
+    pub fn open(path: PathBuf) -> std::io::Result<Option<Self>> {
+        use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+        crate::history::make(path.parent().unwrap_or(&path))?;
+        let lock = std::fs::OpenOptions::new().create(true).append(true).mode(0o600).open(path.with_extension("lock"))?;
+        while lock.try_lock().is_err() {
+            if UnixStream::connect(&path).is_ok() {
+                return Ok(None);
+            }
+            // It is just starting or just ending.
+            thread::sleep(Duration::from_millis(100));
+        }
+        clear(&path)?;
+        let listener = UnixListener::bind(&path)?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+        Ok(Some(Self { listener, path, _lock: lock }))
     }
-    if std::fs::symlink_metadata(&path).is_ok_and(|file| file.file_type().is_socket()) {
-        // The reviewed exception: rextop's own socket, and nobody answers on it.
+
+    /// Lets nobody else in. Whoever comes next opens a new one, once this one is gone.
+    pub fn close(&self) {
+        let _ = clear(&self.path);
+    }
+}
+
+/// Removes rextop's own socket. Only for the one that holds the lock.
+#[cfg(unix)]
+fn clear(path: &Path) -> std::io::Result<()> {
+    if std::fs::symlink_metadata(path).is_ok_and(|file| std::os::unix::fs::FileTypeExt::is_socket(&file.file_type())) {
+        // The reviewed exception: it is a socket, it is ours, and nobody else answers on it.
         #[allow(clippy::disallowed_methods)]
-        std::fs::remove_file(&path)?;
+        std::fs::remove_file(path)?;
     }
-    let listener = UnixListener::bind(&path)?;
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
-    Ok(Some(listener))
+    Ok(())
 }
 
 /// How macOS uses its memory, in its own words.
@@ -157,8 +181,8 @@ fn command(program: &str, words: &[&str]) -> Command {
 const DEADLINE: Duration = Duration::from_secs(8);
 
 fn run(program: &str, words: &[&str]) -> Option<Vec<u8>> {
-    let mut child = Listener(command(program, words).stdout(Stdio::piped()).spawn().ok()?);
-    let mut output = child.0.stdout.take()?;
+    let mut child = Listener { child: command(program, words).stdout(Stdio::piped()).spawn().ok()?, ask_first: false };
+    let mut output = child.child.stdout.take()?;
     let (send, receive) = mpsc::channel();
     thread::spawn(move || {
         let mut answer = vec![];
@@ -168,11 +192,15 @@ fn run(program: &str, words: &[&str]) -> Option<Vec<u8>> {
     });
     // Without an answer in time, dropping the child ends it.
     let answer = receive.recv_timeout(DEADLINE).ok()?;
-    child.0.wait().ok()?.success().then_some(answer)
+    child.child.wait().ok()?.success().then_some(answer)
 }
 
 /// A `rex` that keeps running for us: it tells what changes, or carries a connection. Ends when it is dropped.
-pub struct Listener(Child);
+pub struct Listener {
+    child: Child,
+    /// It has something to clean up on the other machine.
+    ask_first: bool,
+}
 
 impl Listener {
     /// Starts to listen.
@@ -180,14 +208,16 @@ impl Listener {
     pub fn start(session: &str) -> Option<(Self, BufReader<ChildStdout>)> {
         let mut child = command("rex", &["--autostart=false", "events", "-s", session, "--json"]).stdout(Stdio::piped()).spawn().ok()?;
         let lines = child.stdout.take()?;
-        Some((Self(child), BufReader::new(lines)))
+        Some((Self { child, ask_first: false }, BufReader::new(lines)))
     }
 
     /// A way to rextop on another machine, as a socket on this one.
     #[must_use]
     pub fn forward(host: &str, session: &str, here: &Path) -> Option<Self> {
         let path = format!("{}:~/{SOCKET}", here.display());
-        command("rex", &[&server(host), "--autostart=false", "forward", "new", "-s", session, "-L", &path]).stdout(Stdio::null()).spawn().ok().map(Self)
+        crate::history::make(here.parent()?).ok()?;
+        let child = command("rex", &[&server(host), "--autostart=false", "forward", "new", "-s", session, "-L", &path]).stdout(Stdio::null()).spawn().ok()?;
+        Some(Self { child, ask_first: true })
     }
 }
 
@@ -195,7 +225,20 @@ impl Drop for Listener {
     /// rextop never ends a program of someone else. This one is its own, and must not be left behind.
     #[allow(clippy::disallowed_methods)]
     fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        if self.ask_first {
+            let pid = sysinfo::Pid::from_u32(self.child.id());
+            if let Ok(mut system) = sysinfo::System::new() {
+                system.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[pid]), true);
+                system.process(pid).and_then(|process| process.kill_with(sysinfo::Signal::Term));
+            }
+            for _ in 0..40 {
+                if !matches!(self.child.try_wait(), Ok(None)) {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 }

@@ -5,6 +5,8 @@ disallowed-methods = [
     { path = "std::fs::remove_dir_all", reason = "rextop only looks" },
     { path = "std::fs::rename", reason = "rextop only looks" },
     { path = "std::process::Child::kill", reason = "rextop only looks" },
+    { path = "sysinfo::Process::kill", reason = "rextop only looks" },
+    { path = "sysinfo::Process::kill_with", reason = "rextop only looks" },
     { path = "std::process::Command::new", reason = "needs a reviewed exception" },
 ]
 disallowed-macros = [

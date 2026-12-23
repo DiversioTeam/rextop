@@ -174,12 +174,17 @@ up. Sizes are in GB of 1024 x 1024 x 1024 bytes. Times are seconds since 1970.
 {
   "schema": "rextop.machines",
   "version": 1,
+  "rex_answered": true,
   "machines": [
     {"name": "studio", "here": true, "on": true, "rextop": true,
      "memory": {"free_gb": 21.4, "total_gb": 62.5, "waiting": false}}
   ]
 }
 ```
+
+With `"rex_answered": false` the list holds only this machine, because the others are not known.
+That is not the same as having no others. Agents see this in a sandbox that keeps them from Rex:
+ask the owner to let `rextop` run outside it.
 
 `memory` is `null` when rextop didn't answer there. `"on": true, "rextop": false` means that
 Rex answers, but rextop is missing, has another version, or no Rex session is open there.
@@ -200,7 +205,7 @@ rextop machines --json | jq -r '.machines[] | select(.rextop) | .name' |
 ```
 
 "Clean this up with me": run `rextop brief`, check each item, show the owner a short list and
-wait. Do only what the owner named. Then run `rextop status` and say what came back.
+wait. Do only what the owner named. Then run `rextop brief` again and say what came back.
 
 ## 7. Files and limits
 

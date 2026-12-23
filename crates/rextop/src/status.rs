@@ -68,19 +68,22 @@ pub fn read_memory(status: &Value) -> Option<Memory> {
     Some(Memory { total_mb: mb("total_gb")?, free_mb: mb("free_gb")?, waiting: status["memory"]["waiting"].as_bool()?, minutes_old: 0 })
 }
 
+/// Why the other machines are unknown. Agents often run where they may not reach Rex.
+pub const NO_REX: &str = "Rex can't be asked, so the other machines are not known. Either `rex` isn't installed, or this program runs where it may not reach Rex, such as a sandbox. Check with `rex hosts`";
+
 /// The machines: name, whether it is this one, whether it is on, and its memory if rextop answered.
 #[must_use]
-pub fn machines(all: &[(String, bool, bool, Option<Memory>)]) -> Value {
+pub fn machines(all: &[(String, bool, bool, Option<Memory>)], rex_answered: bool) -> Value {
     let all: Vec<Value> = all
         .iter()
         .map(|(name, here, on, found)| json!({"name": name, "here": here, "on": on, "rextop": found.is_some(), "memory": found.as_ref().map(memory)}))
         .collect();
-    json!({"schema": "rextop.machines", "version": 1, "machines": all})
+    json!({"schema": "rextop.machines", "version": 1, "rex_answered": rex_answered, "machines": all})
 }
 
 /// The same for reading.
 #[must_use]
-pub fn machines_text(all: &[(String, bool, bool, Option<Memory>)]) -> String {
+pub fn machines_text(all: &[(String, bool, bool, Option<Memory>)], rex_answered: bool) -> String {
     let line = |(name, here, on, found): &(String, bool, bool, Option<Memory>)| {
         let state = match found {
             Some(memory) => format!("{:.1} GB free of {:.1}", gb(memory.free_mb), gb(memory.total_mb)),
@@ -89,7 +92,19 @@ pub fn machines_text(all: &[(String, bool, bool, Option<Memory>)]) -> String {
         };
         format!("{name}: {state}{}", if *here { " (this machine)" } else { "" })
     };
-    all.iter().map(line).collect::<Vec<_>>().join("\n")
+    let unknown = (!rex_answered).then(|| NO_REX.to_owned());
+    all.iter().map(line).chain(unknown).collect::<Vec<_>>().join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn unknown_machines_are_not_no_machines() {
+        let here = [("studio".to_owned(), true, true, None)];
+        assert_eq!(super::machines(&here, false)["rex_answered"], false);
+        assert!(super::machines_text(&here, false).contains("not known"));
+        assert!(!super::machines_text(&here, true).contains("not known"));
+    }
 }
 
 #[cfg(test)]

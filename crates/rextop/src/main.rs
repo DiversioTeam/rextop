@@ -89,10 +89,14 @@ fn machines(json: bool) -> Result<String, Failure> {
     #[cfg(unix)]
     let others = std::thread::spawn(rextop::fleet::machines);
     let memory = status::read_memory(&serde_json::from_str(&here(Look::Json)?).unwrap_or_default());
-    let all = vec![(machine_name(), true, true, memory)];
+    let here = (machine_name(), true, true, memory);
     #[cfg(unix)]
-    let all = all.into_iter().chain(others.join().unwrap_or_default().into_iter().map(|(name, on, memory)| (name, false, on, memory))).collect::<Vec<_>>();
-    Ok(if json { format!("{:#}", status::machines(&all)) } else { status::machines_text(&all) })
+    let others = others.join().unwrap_or_default();
+    #[cfg(not(unix))]
+    let others = None::<Vec<_>>;
+    let answered = others.is_some();
+    let all: Vec<_> = std::iter::once(here).chain(others.into_iter().flatten().map(|(name, on, memory)| (name, false, on, memory))).collect();
+    Ok(if json { format!("{:#}", status::machines(&all, answered)) } else { status::machines_text(&all, answered) })
 }
 
 fn open() -> Result<(), Failure> {

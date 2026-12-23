@@ -139,7 +139,7 @@ mod tests {
     fn the_manual_shows_the_fields_that_are_there() {
         let shown: Vec<Value> = MANUAL.split("```json\n").skip(1).filter_map(|rest| serde_json::from_str(rest.split("```").next()?).ok()).collect();
         let memory = look::Memory { total_mb: 2, free_mb: 1, waiting: false, minutes_old: 0 };
-        let real = [status(&crate::status::sample().0, &crate::status::sample().1), machines(&[("studio".into(), true, true, Some(memory))])];
+        let real = [status(&crate::status::sample().0, &crate::status::sample().1), machines(&[("studio".into(), true, true, Some(memory))], true)];
         assert_eq!(shown.len(), real.len(), "an example isn't JSON");
         for (mut shown, mut real) in shown.into_iter().zip(real) {
             assert_eq!(shown["schema"], real["schema"]);

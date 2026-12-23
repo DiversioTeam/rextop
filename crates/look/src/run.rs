@@ -119,9 +119,10 @@ pub(crate) type Newest = Arc<Mutex<Option<Box<Facts>>>>;
 /// How long to wait for news before looking at the clock.
 const TICK: Duration = Duration::from_secs(20);
 
-/// The age of the facts by the wall clock, because other clocks stop while a laptop sleeps.
-fn grow_old(facts: &mut Facts, received: SystemTime) -> bool {
-    let minutes = received.elapsed().map_or(0, |age| age.as_secs() / 60);
+/// The age of the facts by the wall clock, because other clocks stop while a laptop sleeps. Facts from another machine can
+/// already be old when they arrive.
+fn grow_old(facts: &mut Facts, (received, old_then): (SystemTime, u64)) -> bool {
+    let minutes = old_then.saturating_add(received.elapsed().map_or(0, |age| age.as_secs() / 60));
     let changed = minutes >= 2 && facts.machine.memory.minutes_old != minutes;
     if changed {
         facts.machine.memory.minutes_old = minutes;
@@ -144,7 +145,7 @@ where
     // One view for each machine: a mark on one means nothing on another.
     let (mut views, mut facts, mut draws, mut dirty) = (BTreeMap::<String, View>::new(), None::<Box<Facts>>, 0, true);
     let on = |facts: Option<&Facts>| facts.map_or_else(String::new, |facts| facts.machine.name.as_str().to_owned());
-    let (mut last_key, mut received) = (Instant::now(), SystemTime::now());
+    let (mut last_key, mut received) = (Instant::now(), (SystemTime::now(), 0));
     loop {
         let view = views.entry(on(facts.as_deref())).or_default();
         if dirty {
@@ -189,7 +190,7 @@ where
                 News::Resized => dirty = true,
                 News::Facts => {
                     let Some(new) = newest.lock().unwrap_or_else(PoisonError::into_inner).take() else { continue };
-                    received = SystemTime::now();
+                    received = (SystemTime::now(), new.machine.memory.minutes_old);
                     if facts.as_ref() != Some(&new) {
                         if last_key.elapsed() > SETTLE {
                             view.settle();
@@ -270,8 +271,13 @@ mod tests {
     #[test]
     fn facts_grow_old_by_themselves() {
         let mut facts = crate::sample_for_tests::facts();
-        assert!(!grow_old(&mut facts, SystemTime::now()));
-        assert!(grow_old(&mut facts, SystemTime::now() - Duration::from_secs(45 * 60)));
+        assert!(!grow_old(&mut facts, (SystemTime::now(), 0)));
+        assert!(grow_old(&mut facts, (SystemTime::now() - Duration::from_secs(45 * 60), 0)));
         assert_eq!(facts.machine.memory.minutes_old, 45);
+        for (old_then, nap, now) in [(120, 5, 125), (1, 1, 2)] {
+            facts.machine.memory.minutes_old = old_then;
+            assert!(grow_old(&mut facts, (SystemTime::now() - Duration::from_secs(nap * 60), old_then)));
+            assert_eq!(facts.machine.memory.minutes_old, now, "it was already old when it arrived");
+        }
     }
 }
