@@ -493,7 +493,7 @@ mod tests {
         assert_eq!(same_app(&here, &list(&[client("app", "laptop", "b", "work".into()), asking.clone()])), None, "a namesake on another machine");
         assert_eq!(same_app(&here, &list(&[mine.clone(), mine.clone(), asking.clone()])), None, "two of them");
         let far = list(&[client("app", "laptop", "1", "home".into())]);
-        assert_eq!(same_app(&far, &list(&[mine.clone()])).as_deref(), Some("a"), "the app is on a third machine");
+        assert_eq!(same_app(&far, &list(std::slice::from_ref(&mine))).as_deref(), Some("a"), "the app is on a third machine");
         assert_eq!(same_app(&list(&[mine.clone(), mine.clone()]), &list(&[mine, asking])), None, "two apps look at this session");
         let place = Place { session: "s".into(), window: "w".into() };
         assert_eq!(Place::receive(&place.send()), Some(place));
