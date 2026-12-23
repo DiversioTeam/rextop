@@ -5,7 +5,6 @@
 
 use std::io::{self, BufRead as _, BufReader, Write as _};
 use std::os::unix::net::UnixStream;
-use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -14,7 +13,7 @@ use look::Facts;
 use serde_json::{Value, json};
 
 use crate::collect::{Collector, Latest, MEMORY_EVERY};
-use crate::command::{self, Rex};
+use crate::command::{self, Door, Rex};
 
 /// What both sides must agree on. Counts up when the facts change their shape.
 pub const VERSION: u64 = 1;
@@ -78,27 +77,26 @@ impl Viewers {
                 continue;
             };
             viewer.new = false;
-            viewer.gone |= say(&lock(&viewer.stream), &message).is_err();
+            let stream = lock(&viewer.stream);
+            if say(&stream, &message).is_err() {
+                viewer.gone = true;
+                // Wakes the thread that waits for its questions, so it ends too.
+                let _ = stream.shutdown(std::net::Shutdown::Both);
+            }
         }
         viewers.retain(|viewer| !viewer.gone);
         !viewers.is_empty()
     }
 }
 
-/// Closes the connections through Rex to rextop's socket on a machine, all of them or those from one place.
-pub fn close_forwards(host: Option<&str>, from: Option<&Path>) {
-    let ask = |question: &Rex<'_>| host.map_or_else(|| question.ask(), |host| question.ask_on(host));
-    let ours = |forward: &Value| {
-        let ends_at = |key: &str, path: &str| forward[key].as_str().is_some_and(|end| end.ends_with(path));
-        ends_at("connect", command::SOCKET) && from.is_none_or(|from| ends_at("listen", &from.display().to_string()))
-    };
-    let sessions = ask(&Rex::Sessions).unwrap_or_default();
+/// Closes the connections through Rex that led here. Viewers end their own, so these are from ones that crashed.
+fn close_forwards() {
+    let sessions = Rex::Sessions.ask().unwrap_or_default();
     for session in sessions["sessions"].as_array().into_iter().flatten().filter_map(|session| session["session_id"].as_str()) {
-        let forwards = ask(&Rex::Forwards(session)).unwrap_or_default();
-        for forward in forwards["forwards"].as_array().into_iter().flatten().filter(|forward| ours(forward)) {
-            if let Some(block) = forward["block_id"].as_str() {
-                let _ = ask(&Rex::EndForward(session, block));
-            }
+        let forwards = Rex::Forwards(session).ask().unwrap_or_default();
+        let ours = |forward: &&Value| forward["connect"].as_str().is_some_and(|end| end.ends_with(command::SOCKET));
+        for block in forwards["forwards"].as_array().into_iter().flatten().filter(ours).filter_map(|forward| forward["block_id"].as_str()) {
+            let _ = Rex::EndForward(session, block).run();
         }
     }
 }
@@ -109,14 +107,15 @@ pub fn close_forwards(host: Option<&str>, from: Option<&Path>) {
 /// When there is no place for the socket, or this system can't be read.
 pub fn serve() -> io::Result<()> {
     // Another one is already doing this.
-    let Some(listener) = command::listen()? else { return Ok(()) };
+    let Some(door) = Door::open(command::socket().ok_or(io::ErrorKind::NotFound)?)? else { return Ok(()) };
+    let listener = door.listener.try_clone()?;
     let mut collector = Collector::new()?;
     let (latest, listeners, viewers) = (collector.latest(), collector.listeners(), Viewers::default());
-    let door = viewers.clone();
+    let hall = viewers.clone();
     thread::spawn(move || {
         for stream in listener.incoming().map_while(Result::ok) {
-            let (door, latest) = (door.clone(), latest.clone());
-            thread::spawn(move || door.welcome(stream, &latest));
+            let (hall, latest) = (hall.clone(), latest.clone());
+            thread::spawn(move || hall.welcome(stream, &latest));
         }
     });
     let (mut watched, mut said, mut last) = (Instant::now(), Instant::now(), None::<Facts>);
@@ -133,15 +132,38 @@ pub fn serve() -> io::Result<()> {
         last = Some(facts);
         thread::sleep(MEMORY_EVERY);
     }
+    // First, so that whoever comes now waits for a new rextop instead of this one.
+    door.close();
     listeners.end();
-    // Their other side ended without a word, or it would still be connected.
-    close_forwards(None, None);
+    close_forwards();
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn only_one_answers_and_the_next_can_follow() {
+        let path = std::env::temp_dir().join(format!("rextop-door-{}", std::process::id())).join("serve.sock");
+        let open = |path: &Path| Door::open(path.to_path_buf()).expect("a place");
+        let doors: Vec<Option<Door>> = thread::scope(|scope| {
+            let all: Vec<_> = (0..8).map(|_| scope.spawn(|| open(&path))).collect();
+            all.into_iter().map(|one| one.join().expect("opened")).collect()
+        });
+        assert_eq!(doors.iter().flatten().count(), 1, "several opened it at once");
+        assert!(UnixStream::connect(&path).is_ok(), "the one that has it can't be reached");
+        doors.iter().flatten().for_each(Door::close);
+        let next = thread::spawn({
+            let path = path.clone();
+            move || open(&path).is_some()
+        });
+        thread::sleep(Duration::from_millis(250));
+        assert!(!next.is_finished(), "it must wait for the one that is ending");
+        drop(doors);
+        assert!(next.join().expect("opened"));
+    }
 
     #[test]
     fn a_viewer_gets_everything_once_and_then_only_what_is_new() {

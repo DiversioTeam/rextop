@@ -14,7 +14,7 @@ use crate::collect::{Collector, Latest};
 use crate::command::{Listener, Rex};
 use crate::history::folder;
 use crate::rex::Listeners;
-use crate::serve::{HEARTBEAT, VERSION, close_forwards, say};
+use crate::serve::{HEARTBEAT, VERSION, say};
 
 /// Between two looks at Rex's list of machines, and at one that is off.
 const LOOK_AGAIN: Duration = Duration::from_secs(60);
@@ -23,6 +23,8 @@ const FIRST_RETRY: Duration = Duration::from_secs(20);
 const LAST_RETRY: Duration = Duration::from_secs(3600);
 /// For the program over there to start.
 const START: Duration = Duration::from_secs(15);
+/// For the first word, which needs no work.
+const HELLO: Duration = Duration::from_secs(5);
 /// For something the owner asked for.
 const ANSWER: Duration = Duration::from_secs(20);
 
@@ -76,10 +78,11 @@ impl Host {
     /// Connects when somebody with the same version answers.
     fn greet(&self) -> Option<(UnixStream, Conversation)> {
         let stream = UnixStream::connect(&self.socket).ok()?;
-        stream.set_read_timeout(Some(HEARTBEAT * 3)).ok()?;
+        stream.set_read_timeout(Some(HELLO)).ok()?;
         stream.set_write_timeout(Some(Duration::from_secs(5))).ok()?;
         let mut lines = BufReader::new(stream.try_clone().ok()?).lines();
         let hello: Value = serde_json::from_str(&lines.next()?.ok()?).ok()?;
+        stream.set_read_timeout(Some(HEARTBEAT * 3)).ok()?;
         (hello["rextop"] == VERSION).then_some((stream, lines))
     }
 
@@ -97,8 +100,6 @@ impl Host {
                 return Some(connected);
             }
         }
-        // Nobody is there to do it.
-        close_forwards(Some(&self.label), Some(&self.socket));
         None
     }
 
@@ -170,7 +171,8 @@ impl Finder {
 
     fn look(&mut self) -> Option<()> {
         let id = |status: &Value| status["host_id"].as_str().map(str::to_owned);
-        self.machines.insert(id(&Rex::Server.ask()?)?);
+        // Without Rex on this machine, the others can still be seen.
+        self.machines.extend(Rex::Server.ask().as_ref().and_then(id));
         let answer = Rex::Hosts.ask()?;
         for label in answer["hosts"].as_array()?.iter().filter_map(|host| host["host"]["label"].as_str()) {
             if self.labels.contains(label) {
@@ -258,8 +260,10 @@ impl Fleet {
                     words!(Fact, "No other machine has answered yet. Each needs this version of rextop")
                 });
             }
-            let at = names.iter().position(|name| *name == machine).unwrap_or(0);
-            *lock(&self.shown) = Some(names[(at + 1) % names.len()].clone());
+            // From the one chosen last, which may not be on screen yet.
+            let mut shown = lock(&self.shown);
+            let at = names.iter().position(|name| *name == shown.as_ref().unwrap_or(machine)).unwrap_or(0);
+            *shown = Some(names[(at + 1) % names.len()].clone());
             return None;
         }
         match hosts.iter().find(|host| host.name == *machine) {
@@ -301,6 +305,12 @@ mod tests {
             assert_eq!(fleet.answer(&Ask::NextMachine, facts.name()), None);
         }
         assert_eq!(seen, ["desk", "near", "far", "desk"]);
+
+        // Now "near" is chosen. Two quick presses, before the screen has caught up.
+        for _ in 0..2 {
+            let _ = fleet.answer(&Ask::NextMachine, &Name::fit("desk"));
+        }
+        assert_eq!(name(&fleet.facts(sample::facts())), "desk");
     }
 
     #[test]

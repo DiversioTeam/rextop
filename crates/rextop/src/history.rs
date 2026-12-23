@@ -26,19 +26,29 @@ pub fn home() -> Option<PathBuf> {
     std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from)
 }
 
+/// Makes the folder for rextop's own files, which only the owner may open.
+///
+/// # Errors
+/// When there is no place for it.
+pub fn make(folder: &std::path::Path) -> io::Result<()> {
+    let mut place = fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut place, 0o700);
+    place.recursive(true).create(folder)
+}
+
 /// Opens one of rextop's own files, which only the owner may read: names of tabs and folders are private.
 ///
 /// # Errors
 /// When there is no place for it.
 pub fn open(name: &str, change: impl FnOnce(&mut fs::OpenOptions) -> &mut fs::OpenOptions) -> io::Result<fs::File> {
-    let (mut place, mut file) = (fs::DirBuilder::new(), fs::OpenOptions::new());
+    let mut file = fs::OpenOptions::new();
     #[cfg(unix)]
     {
-        use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
-        place.mode(0o700);
+        use std::os::unix::fs::OpenOptionsExt as _;
         file.mode(0o600);
     }
-    place.recursive(true).create(folder())?;
+    make(&folder())?;
     change(file.create(true)).open(folder().join(name))
 }
 
