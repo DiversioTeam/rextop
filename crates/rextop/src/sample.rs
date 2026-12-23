@@ -418,11 +418,8 @@ pub fn machine(at: usize) -> Facts {
         1 => mac().among(words!(Name, "studio"), 1, vec![first, harbor, silent()]),
         _ => {
             let machine = Machine { name: words!(Name, "harbor"), memory: asleep, news: vec![], others: vec![] };
-            Facts::new(machine, vec![], History { hours: 0, free_mb: vec![], grew: vec![], returns: vec![] }).among(
-                words!(Name, "harbor"),
-                2,
-                vec![first, studio(), silent()],
-            )
+            Facts::new(machine, vec![], History { hours: 48, free_mb: vec![14_000, 13_000, 13_000, 11_000, 10_000, 9000], grew: vec![], returns: vec![] })
+                .among(words!(Name, "harbor"), 2, vec![first, studio(), silent()])
         }
     }
 }
@@ -479,7 +476,7 @@ pub fn facts() -> Facts {
             44000, 44000, 43000, 43000, 41000, 42000, 40000, 38000, 38000, 39000, 36000, 35000, 36000, 34000, 33000, 33000, 31000, 32000, 30000, 30000,
         ],
         grew: vec![
-            (words!(Name, "Screenshots"), 4600),
+            (words!(Name, "Old screenshots"), 3900),
             (words!(Name, "Chrome"), 3100),
             (words!(Name, "Agent scratch files"), 2200),
             (words!(Name, "Reviewer"), 1400),

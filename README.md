@@ -118,7 +118,7 @@ status and limit. It is inside the program, so an agent needs nothing else.
 ▌ atlas    ● 30 GB free of 62.5        4.6 GB likely finished
   studio   ● 21 GB free of 48.0        1.2 GB likely finished
   harbor   ● Last seen 3h ago
-  attic    no rextop answers
+  attic    rextop doesn't answer
 ```
 
 `rextop` shows every machine in `rex hosts` at the top. `tab` goes to the next one, and

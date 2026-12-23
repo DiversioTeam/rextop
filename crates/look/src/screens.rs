@@ -130,7 +130,7 @@ fn machines(facts: &Facts, width: usize, height: usize) -> Vec<Line> {
                 (tone, "● ", state)
             }
             State::Connecting => (Tone::Dim, "", "connecting".to_owned()),
-            State::Silent => (Tone::Dim, "", "no rextop answers".to_owned()),
+            State::Silent => (Tone::Dim, "", "rextop doesn't answer".to_owned()),
             State::Off => (Tone::Dim, "", "off".to_owned()),
         };
         let (here, name) = (n == place, cut(one.name.as_str(), names));
@@ -324,8 +324,9 @@ fn clean_up(view: &mut View, facts: &Facts, width: usize, height: usize) -> Vec<
         out.push(Line::default().add(Tone::Dim, "  Up to").spread(Line::default().bold(tone, total), column));
     }
     out.push(Line::default());
-    let promise = "It checks everything again and asks you before changing anything.";
-    out.extend(wrap(promise, width.min(70)).into_iter().map(|text| Line::default().add(Tone::Dim, text)));
+    let only = if chosen.is_empty() { "" } else { ", checks only these" };
+    let promise = format!("The agent opens in a new tab on {}{only} and asks you before it changes anything.", facts.machine.name.as_str());
+    out.extend(wrap(&promise, width.min(70)).into_iter().map(|text| Line::default().add(Tone::Dim, text)));
     out.push(Line::default());
     for (digit, _, name) in Agent::ALL {
         out.push(Line::default().bold(Tone::Used, digit.to_string()).add(Tone::Plain, format!("  {name}")));
