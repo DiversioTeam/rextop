@@ -282,7 +282,7 @@ pub fn run(
     let theme = theme(std::env::var_os("NO_COLOR").as_deref());
     let mut terminal = ratatui::try_init().inspect_err(|_| ratatui::restore())?;
     let (send, news) = channel();
-    let (asks, asked) = channel();
+    let (asks, asked) = channel::<(Ask, Name)>();
     let (hurry, hurried) = channel();
     let (keys, facts) = (send.clone(), send.clone());
     let newest = Newest::default();
