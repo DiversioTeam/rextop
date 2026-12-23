@@ -92,7 +92,9 @@ impl Host {
         let mut message: Value = serde_json::from_str(line).unwrap_or_default();
         let mut link = lock(&self.link);
         if let Ok(facts) = serde_json::from_value::<Facts>(message["facts"].take()) {
-            link.seen = Some((facts, SystemTime::now()));
+            // It may have been old already when it was sent.
+            let age = Duration::from_secs(facts.memory().minutes_old.saturating_mul(60));
+            link.seen = Some((facts, SystemTime::now().checked_sub(age).unwrap_or(SystemTime::UNIX_EPOCH)));
         } else if let (Ok(memory), Some((facts, heard))) = (serde_json::from_value::<Memory>(message["memory"].take()), &mut link.seen) {
             facts.remember(memory);
             *heard = SystemTime::now();
@@ -118,10 +120,10 @@ impl Host {
     fn open(&self, tunnels: &Listeners) -> Option<(UnixStream, Conversation)> {
         let sessions = Rex::Sessions.ask_on(&self.label)?;
         let session = sessions["sessions"][0]["session_id"].as_str()?;
-        // The way there needs a moment too, so it comes first.
+        // The way there needs a moment too, so it comes first. Listed at once, so it ends with rextop whenever that is.
         let tunnel = Listener::forward(&self.label, session, &self.socket)?;
-        Rex::Serve(session).ask_on(&self.label)?;
         tunnels.change(|all| _ = all.insert(self.label.clone(), tunnel))?;
+        Rex::Serve(session).ask_on(&self.label)?;
         let start = Instant::now();
         while start.elapsed() < START {
             thread::sleep(Duration::from_millis(100));
@@ -233,11 +235,14 @@ fn same_app(here: &Value, there: &Value) -> Option<String> {
     let apps = of(here, "app");
     let [app] = apps.as_slice() else { return None };
     // An app on this machine comes from where our own question came from. It is in the list too.
-    let own: Vec<Value> = of(there, "cli").iter().map(|client| client["principal"]["node"].clone()).collect();
+    let mut own: Vec<Value> = of(there, "cli").iter().map(|client| client["principal"]["node"].clone()).collect();
+    own.dedup();
     let node = &app["principal"]["node"];
     let same = |other: &&Value| {
         let its = &other["principal"]["node"];
-        other["info"]["label"] == app["info"]["label"] && its.is_string() && if node.is_string() { its == node } else { own.contains(its) }
+        other["info"]["label"] == app["info"]["label"]
+            && its.is_string()
+            && if node.is_string() { its == node } else { own.as_slice() == std::slice::from_ref(its) }
     };
     let apps = of(there, "app");
     let mut found = apps.iter().filter(same);
@@ -254,6 +259,10 @@ struct Finder {
     machines: BTreeSet<String>,
     /// Every name Rex has for a machine, and its ID.
     known: BTreeMap<String, String>,
+    /// Names that Rex itself has confirmed since rextop started. The others are from last time.
+    sure: BTreeSet<String>,
+    /// Machines that never answered, so nobody knows whether they have another name.
+    off: Arc<Mutex<Vec<Name>>>,
     bell: Bell,
 }
 
@@ -310,18 +319,34 @@ impl Finder {
         self.machines.extend(here.clone());
         let labels = labels()?;
         self.forget(&labels);
-        let new: Vec<&String> = labels.iter().filter(|label| !self.labels.contains(*label)).collect();
+        let new: Vec<&String> = labels.iter().filter(|label| !self.sure.contains(*label)).collect();
         // All at once, because one that is off takes long. It is asked again next time.
         let found: Vec<(String, String)> = thread::scope(|scope| {
             let asked: Vec<_> =
                 new.into_iter().map(|label| scope.spawn(move || Some((label.clone(), Rex::Server.ask_on(label).as_ref().and_then(id)?)))).collect();
             asked.into_iter().filter_map(|one| one.join().ok().flatten()).collect()
         });
-        for (label, machine) in found {
-            self.add(&label, &machine);
-        }
+        self.learn(found, &labels);
         self.note(here.as_deref(), &labels);
         Some(())
+    }
+
+    /// Takes over what Rex said about names and machines.
+    fn learn(&mut self, found: Vec<(String, String)>, labels: &[String]) {
+        // A name can lead to another machine than last time.
+        let moved = |label: &String| found.iter().any(|(name, machine)| name == label && self.known.get(label).is_some_and(|known| known != machine));
+        let stay: Vec<String> = labels.iter().filter(|label| !moved(label)).cloned().collect();
+        self.forget(&stay);
+        for (label, machine) in found {
+            if !self.labels.contains(&label) {
+                self.add(&label, &machine);
+            }
+            self.sure.insert(label);
+        }
+        let off: Vec<Name> = labels.iter().filter(|label| !self.known.contains_key(*label)).map(|label| Name::fit(label)).collect();
+        if std::mem::replace(&mut *lock(&self.off), off.clone()) != off {
+            self.bell.send(()).unwrap_or_default();
+        }
     }
 
     /// Lets go of the machines that were taken out of Rex.
@@ -343,6 +368,7 @@ impl Finder {
         // Another name of a machine that went is looked at again.
         self.known.retain(|label, machine| labels.contains(label) && self.machines.contains(machine));
         self.labels.retain(|label| self.known.contains_key(label));
+        self.sure.retain(|label| self.known.contains_key(label));
     }
 }
 
@@ -420,6 +446,8 @@ pub struct Fleet {
     hosts: Arc<Mutex<Vec<Arc<Host>>>>,
     /// `None` is this machine.
     shown: Arc<Mutex<Option<Name>>>,
+    /// Machines that never answered.
+    off: Arc<Mutex<Vec<Name>>>,
     tunnels: Listeners,
 }
 
@@ -432,11 +460,13 @@ impl Fleet {
             latest: collector.latest(),
             hosts: Arc::default(),
             shown: Arc::default(),
+            off: Arc::default(),
             tunnels: Listeners::default(),
         };
-        let (hosts, tunnels, here) = (Arc::clone(&fleet.hosts), fleet.tunnels.clone(), fleet.here.clone());
+        let (hosts, off, tunnels, here) = (Arc::clone(&fleet.hosts), Arc::clone(&fleet.off), fleet.tunnels.clone(), fleet.here.clone());
         thread::spawn(move || {
-            let mut finder = Finder { hosts, tunnels, here, labels: BTreeSet::new(), machines: BTreeSet::new(), known: BTreeMap::new(), bell };
+            let mut finder =
+                Finder { hosts, tunnels, here, labels: BTreeSet::new(), machines: BTreeSet::new(), known: BTreeMap::new(), sure: BTreeSet::new(), off, bell };
             finder.remember();
             loop {
                 // Without an answer, the machines we know stay.
@@ -465,6 +495,8 @@ impl Fleet {
             host.facts().map_or_else(|| Other { name: name.clone(), state: host.state() }, |facts| facts.as_other(name.clone()))
         };
         let others = hosts.iter().enumerate().filter(|(n, _)| Some(*n) != at).map(|(_, host)| line(host));
+        let off = lock(&self.off).clone().into_iter().map(|name| Other { name, state: State::Off });
+        let others = others.chain(off);
         match chosen {
             Some((at, facts)) => facts.among(hosts[at].name.clone(), at + 1, std::iter::once(here.as_other(self.here.clone())).chain(others).collect()),
             None => here.among(self.here.clone(), 0, others.collect()),
@@ -493,7 +525,9 @@ impl Fleet {
             return None;
         }
         match hosts.iter().find(|host| host.name == *machine) {
-            None => Some(self.latest.answer(ask).0),
+            None if *machine == self.here => Some(self.latest.answer(ask).0),
+            // Never here instead of there.
+            None => say(words!(Fact, "Rex doesn't know {} any more, so nothing happened", machine.as_str())),
             Some(host) => host.act(ask).or_else(|| say(words!(Fact, "{} didn't answer. Look there before you try again", machine.as_str()))),
         }
     }
@@ -509,7 +543,14 @@ mod tests {
     }
 
     fn fleet(hosts: Vec<Arc<Host>>) -> Fleet {
-        Fleet { here: Name::fit("desk"), latest: Latest::default(), hosts: Arc::new(Mutex::new(hosts)), shown: Arc::default(), tunnels: Listeners::default() }
+        Fleet {
+            here: Name::fit("desk"),
+            latest: Latest::default(),
+            hosts: Arc::new(Mutex::new(hosts)),
+            shown: Arc::default(),
+            off: Arc::default(),
+            tunnels: Listeners::default(),
+        }
     }
 
     fn finder(machines: &[&str]) -> Finder {
@@ -520,6 +561,8 @@ mod tests {
             labels: BTreeSet::new(),
             machines: machines.iter().map(|id| (*id).to_owned()).collect(),
             known: BTreeMap::new(),
+            sure: BTreeSet::new(),
+            off: Arc::default(),
             bell: mpsc::channel().0,
         }
     }
@@ -572,6 +615,26 @@ mod tests {
     }
 
     #[test]
+    fn nothing_runs_here_that_was_meant_for_a_machine_that_is_gone() {
+        let fleet = fleet(vec![]);
+        let ask = Ask::Start(look::Agent::Claude, look::Scope::WholeMachine);
+        let said = fleet.answer(&ask, &Name::fit("far")).expect("reply");
+        assert_eq!(said.note.as_str(), "Rex doesn't know far any more, so nothing happened");
+    }
+
+    #[test]
+    fn a_name_that_leads_elsewhere_now_is_believed() {
+        let mut finder = finder(&[]);
+        let old = finder.new_one("studio", "a").expect("from last time");
+        lock(&finder.hosts).push(Arc::clone(&old));
+        finder.learn(vec![("studio".to_owned(), "a".to_owned())], &["studio".to_owned(), "attic".to_owned()]);
+        assert!(!old.is_gone(), "still the same");
+        assert_eq!(*lock(&finder.off), [Name::fit("attic")], "one that never answered is not left out");
+        finder.forget(&[]);
+        assert!(old.is_gone() && finder.sure.is_empty() && finder.machines.is_empty());
+    }
+
+    #[test]
     fn a_machine_taken_out_of_rex_goes_and_can_come_back() {
         let mut finder = finder(&[]);
         for (label, id) in [("far", "a"), ("near", "b"), ("far too", "a")] {
@@ -594,6 +657,8 @@ mod tests {
         assert_eq!(same_app(&here, &list(&[mine.clone(), asking.clone(), phone])).as_deref(), Some("a"));
         assert_eq!(same_app(&here, &list(&[client("app", "laptop", "b", "work".into()), asking.clone()])), None, "a namesake on another machine");
         assert_eq!(same_app(&here, &list(&[mine.clone(), mine.clone(), asking.clone()])), None, "two of them");
+        let (theirs, stranger) = (client("app", "laptop", "b", "work".into()), client("cli", "", "d", "work".into()));
+        assert_eq!(same_app(&here, &list(&[theirs, stranger, asking.clone()])), None, "somebody else with an app of the same name");
         let far = list(&[client("app", "laptop", "1", "home".into())]);
         assert_eq!(same_app(&far, &list(std::slice::from_ref(&mine))).as_deref(), Some("a"), "the app is on a third machine");
         assert_eq!(same_app(&list(&[mine.clone(), mine.clone()]), &list(&[mine, asking])), None, "two apps look at this session");
@@ -605,6 +670,9 @@ mod tests {
     #[test]
     fn a_machine_that_went_silent_is_last_seen_and_nothing_more() {
         let far = host("far");
+        far.hear(&line(&sample::facts()));
+        far.hear(&line(&sample::facts().heard(42)));
+        assert_eq!(far.facts().expect("facts").memory().minutes_old, 42, "it was old when it came");
         far.hear(&line(&sample::facts()));
         let ago = SystemTime::now() - Duration::from_secs(600);
         if let Some((_, heard)) = &mut lock(&far.link).seen {

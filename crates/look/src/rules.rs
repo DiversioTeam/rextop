@@ -169,6 +169,14 @@ fn any_number_of_machines_leaves_room_for_the_list() {
 }
 
 #[test]
+fn an_old_reading_says_nothing_about_marks() {
+    let (mut view, _) = at(&facts(), 80, 24, &[Key::Space]);
+    let old = in_every_health().last().expect("old");
+    assert!(!view.draw(&old, 80, 24).text().contains("marked"));
+    assert!(view.draw(&facts(), 80, 24).text().contains("1 marked"), "it is still there afterwards");
+}
+
+#[test]
 fn a_machine_stays_on_its_line_whichever_is_on_screen() {
     let line = |shown: usize, name: &str| {
         let text = View::default().draw(&machine(shown), 80, 24).text();

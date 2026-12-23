@@ -5,7 +5,11 @@ Benchmark agreed 2026-12-22.
 
 ## Scoreboard
 
-NOT USABLE YET: the list of machines says too little and opens slowly (tasks 1 and 2)
+NOT CHECKED YET: starting an agent on another machine and seeing its tab here (tasks 3 and 4)
+
+Next: the owner tries tasks 3 and 4, because they change what is on the owner's screen.
+Not checked: more than one other machine that answers, a phone, a screen reader, real people.
+Tries: by agents, on the version named in each record.
 
 ## People and jobs
 
@@ -45,3 +49,18 @@ One person who runs coding agents on several machines through Rex and keeps rext
 Round 0, commit 6089b30, real run against one other machine, 170 x 42: first content after 1.0 s, the
 other machine after 3.0 s and the lines below moved; free memory went back and forth between two
 numbers four times in 12 s. Tasks 1 and 2 fail. Tasks 3 to 6 not checked as a whole.
+
+Round 1, commit 1d334dc, separate newcomer agent, keyboard only, sample data, 110 x 32. It saw nothing but the screen.
+All seven errands were done, with one wrong turn: `h` on a machine that isn't answering led to an empty history.
+
+| | Mark | Why |
+| --- | --- | --- |
+| 1 | Struggled | Right answer without a key. "no rextop answers" was unclear |
+| 3, up to choosing an agent | Struggled | Exactly the two items. The page didn't say "only these", or on which machine the agent runs |
+| Marks after visiting another machine | Clean | Both were still there. Nothing says so from the other machine |
+
+Changed since: the clean-up page names the machine and says "checks only these"; "rextop doesn't answer"; the sample machine
+that sleeps has a history. Not retried by a newcomer.
+
+Still open: a machine with marks doesn't show them on its line; nothing on screen says why files count as memory; a machine
+that isn't answering shows nothing of what it held, on purpose.

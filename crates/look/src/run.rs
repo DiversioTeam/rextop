@@ -151,6 +151,9 @@ impl Received {
     }
 }
 
+/// Free memory that only trembles is shown again after this, so a number is never wrong for longer.
+const CALM: Duration = Duration::from_secs(30);
+
 /// For another machine to come on screen. After that, keys work again on the one that is still there.
 const SWITCH: Duration = Duration::from_secs(5);
 
@@ -172,6 +175,7 @@ where
     let (mut last_key, mut received) = (Instant::now(), Received { at: SystemTime::now(), ages: vec![] });
     // Another machine was asked for. Until it is here, no key may reach the one that is still on screen.
     let mut switching = None::<Instant>;
+    let mut exact = Instant::now();
     loop {
         let view = views.entry(on(facts.as_deref())).or_default();
         if dirty {
@@ -223,8 +227,9 @@ where
                 News::Resized => dirty = true,
                 News::Facts => {
                     let Some(mut new) = newest.lock().unwrap_or_else(PoisonError::into_inner).take() else { continue };
-                    if let Some(facts) = &facts {
-                        new.calm(facts);
+                    match &facts {
+                        Some(facts) if exact.elapsed() < CALM => new.calm(facts),
+                        _ => exact = Instant::now(),
                     }
                     received = Received::now(&new);
                     if facts.as_ref() != Some(&new) {
@@ -257,16 +262,16 @@ where
 
 /// Shows the screens until the owner quits.
 ///
-/// The app rings `bell` when it has facts from elsewhere. `collect` then gets `true` and doesn't have to read again.
-/// `collect` and `answer` run in the background and may take as long as they need. `pause` is the rest between two
-/// collections. `answer` gets what the owner asked for and the machine on screen. Without a reply, it shows new facts at once.
+/// The app rings `bell` when there is something new, and `collect` hands over what is known then. It must be quick, because
+/// it also runs when the owner goes to another machine. Without a ring it runs again after `pause`. `answer` runs in the
+/// background and gets what the owner asked for and the machine on screen. Without a reply, new facts are shown at once.
 ///
 /// # Errors
 /// When the terminal can't be read or drawn.
 pub fn run(
     pause: Duration,
     (hurry, hurried): (Sender<()>, Receiver<()>),
-    mut collect: impl FnMut(bool) -> Facts + Send + 'static,
+    mut collect: impl FnMut() -> Facts + Send + 'static,
     answer: impl Fn(Ask, Name) -> Option<Reply> + Send + Sync + 'static,
 ) -> io::Result<()> {
     let theme = theme(std::env::var_os("NO_COLOR").as_deref());
@@ -278,22 +283,16 @@ pub fn run(
     let slot = Arc::clone(&newest);
     thread::spawn(move || listen(&keys));
     thread::spawn(move || {
-        let (mut next, mut only_news) = (Instant::now() + pause, false);
         loop {
-            let new = Box::new(collect(only_news));
+            // What rings from here on is about something newer.
+            hurried.try_iter().for_each(drop);
+            let new = Box::new(collect());
             let waiting = slot.lock().unwrap_or_else(PoisonError::into_inner).replace(new).is_some();
             if !waiting && facts.send(News::Facts).is_err() {
                 return;
             }
-            // However much news there is, this machine is read again in time.
-            let left = next.saturating_duration_since(Instant::now());
-            only_news = !left.is_zero() && hurried.recv_timeout(left).is_ok();
-            if only_news {
-                // Many rings are one.
-                hurried.try_iter().for_each(drop);
-            } else {
-                next = Instant::now() + pause;
-            }
+            // The app keeps a bell for as long as it runs, so this only ends early for news.
+            let _ = hurried.recv_timeout(pause);
         }
     });
     thread::spawn(move || {

@@ -358,6 +358,8 @@ fn status(view: &View, facts: &Facts, item: Option<&Item>, width: usize) -> Line
     let on_mark = item.is_none_or(|item| leaves(item).all(|leaf| view.marks.contains(&leaf.id)));
     if let Some(note) = &view.note {
         Line::default().add(Tone::Plain, format!("  {}", cut(note.as_str(), width - 4)))
+    } else if matches!(facts.machine.memory.health(), Health::LastSeen(_)) {
+        Line::default()
     } else if !marked.is_empty() && (width >= NARROW || on_mark) {
         Line::default().bold(Tone::Done, format!("  ✓ {} marked, {}", marked.len(), size(marked.iter().map(|item| item.mb).sum())))
     } else if let (true, Some(item)) = (width < NARROW, item) {

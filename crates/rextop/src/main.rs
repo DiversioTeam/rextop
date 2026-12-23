@@ -3,11 +3,15 @@
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::Sender;
 use std::time::Duration;
 
 use look::{Ask, Facts, Name, Reply, words};
 use rextop::collect::{Collector, Look, MEMORY_EVERY, machine_name};
 use rextop::{help, sample, status};
+
+/// Without any news, the screen still has to notice that a machine went silent.
+const AGE_EVERY: Duration = Duration::from_secs(10);
 
 /// What went wrong, and the exit status for it.
 struct Failure(String, u8);
@@ -111,14 +115,26 @@ fn machines(json: bool) -> Result<String, Failure> {
     Ok(if json { format!("{:#}", status::machines(&all, answered)) } else { status::machines_text(&all, answered) })
 }
 
-/// Reads this machine, but not again when the news is about another one.
-struct Reader(Collector, Option<Facts>);
-
-impl Reader {
-    fn read(&mut self, only_news: bool) -> Facts {
-        let facts = self.1.take().filter(|_| only_news).unwrap_or_else(|| self.0.collect());
-        self.1 = Some(facts.clone());
-        facts
+/// Reads this machine on the side and rings when there is something new, so a slow reading never holds up the others.
+/// Returns how to get the last one.
+fn read(mut collector: Collector, bell: Sender<()>) -> impl FnMut() -> Facts + Send + 'static {
+    let latest = collector.latest();
+    std::thread::spawn(move || {
+        loop {
+            collector.collect();
+            if bell.send(()).is_err() {
+                return;
+            }
+            std::thread::sleep(MEMORY_EVERY);
+        }
+    });
+    move || {
+        loop {
+            if let Some(facts) = latest.facts() {
+                return facts;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 }
 
@@ -129,9 +145,9 @@ fn open() -> Result<(), Failure> {
     #[cfg(unix)]
     let result = {
         let fleet = rextop::fleet::Fleet::new(&collector, bell.0.clone());
-        let mut reader = Reader(collector, None);
+        let mut here = read(collector, bell.0.clone());
         let (tunnels, screen) = (fleet.tunnels(), fleet.clone());
-        let result = look::run(MEMORY_EVERY, bell, move |only_news| screen.facts(reader.read(only_news)), move |ask, machine| fleet.answer(&ask, &machine));
+        let result = look::run(AGE_EVERY, bell, move || screen.facts(here()), move |ask, machine| fleet.answer(&ask, &machine));
         tunnels.end();
         result
     };
@@ -139,8 +155,8 @@ fn open() -> Result<(), Failure> {
     #[cfg(not(unix))]
     let result = {
         let latest = collector.latest();
-        let mut reader = Reader(collector, None);
-        look::run(MEMORY_EVERY, bell, move |only_news| reader.read(only_news), move |ask, _| Some(latest.answer(&ask).0))
+        let here = read(collector, bell.0.clone());
+        look::run(AGE_EVERY, bell, here, move |ask, _| Some(latest.answer(&ask).0))
     };
     listeners.end();
     Ok(result?)
@@ -182,7 +198,7 @@ fn run(words: &[String]) -> Result<(), Failure> {
                 at.fetch_add(step, Ordering::Relaxed);
                 None
             };
-            let collect = move |_| sample::machine(shown.load(Ordering::Relaxed));
+            let collect = move || sample::machine(shown.load(Ordering::Relaxed));
             return Ok(look::run(Duration::from_secs(3600), std::sync::mpsc::channel(), collect, answer)?);
         }
         "manual" => help::manual(),

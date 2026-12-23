@@ -101,7 +101,7 @@ nothing closed that can't be resumed.
 
 ## For agents
 
-Everything on screen is also there as text and JSON, for this machine and the others:
+What holds memory, and all the evidence, is also there as text and JSON, for this machine and the others:
 
 ```sh
 rextop status --json

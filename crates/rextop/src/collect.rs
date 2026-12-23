@@ -195,10 +195,14 @@ impl Place {
 }
 
 impl Latest {
-    /// The last reading, if there was one.
+    /// The last reading, if there was one, and how old it is.
     #[must_use]
     pub fn facts(&self) -> Option<Facts> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map(|(_, judged)| judged.facts.clone())
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .map(|(reading, judged)| judged.facts.clone().heard(u64::try_from((now() - reading.now) / 60).unwrap_or(0)))
     }
 
     /// What is known, once everything has been looked at.
