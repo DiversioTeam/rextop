@@ -1,9 +1,11 @@
 //! What the app may hand over. A claim can't exist without its evidence.
 
+use serde::{Deserialize, Serialize};
+
 use crate::words::{Fact, Name, Why};
 
 /// How sure we are. The list is grouped by this, never by the app.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Verdict {
     /// Evidence says it is over. Still not proof.
     LikelyFinished,
@@ -24,7 +26,8 @@ pub enum Verdict {
 /// ```compile_fail
 /// fn cheat(case: &mut look::Case) { case.verdict = look::Verdict::LikelyFinished; }
 /// ```
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "Received")]
 pub struct Case {
     pub(crate) verdict: Verdict,
     pub(crate) finished: Vec<Fact>,
@@ -32,6 +35,29 @@ pub struct Case {
     pub(crate) unknown: Vec<Fact>,
     pub(crate) lose: Fact,
     pub(crate) back: Fact,
+}
+
+/// A case from another machine. The rules hold for it too.
+#[derive(Deserialize)]
+struct Received {
+    verdict: Verdict,
+    finished: Vec<Fact>,
+    needed: Vec<Fact>,
+    unknown: Vec<Fact>,
+    lose: Fact,
+    back: Fact,
+}
+
+impl TryFrom<Received> for Case {
+    type Error = &'static str;
+
+    fn try_from(case: Received) -> Result<Self, Self::Error> {
+        let Received { verdict, finished, needed, unknown, lose, back } = case;
+        if verdict == Verdict::LikelyFinished && finished.is_empty() {
+            return Err("nothing can be finished without a reason");
+        }
+        Ok(Self { verdict, finished, needed, unknown, lose, back })
+    }
 }
 
 impl Case {
@@ -80,11 +106,11 @@ impl Case {
 }
 
 /// Names one item across refreshes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Id(pub u64);
 
 /// One thing that holds memory.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Item {
     pub(crate) id: Id,
     pub(crate) name: Name,
@@ -186,7 +212,7 @@ pub(crate) enum Health {
 }
 
 /// One reading of a machine's memory.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Memory {
     /// All of it.
     pub total_mb: u64,
@@ -213,7 +239,7 @@ impl Memory {
 }
 
 /// The machine on screen.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Machine {
     /// Its name.
     pub name: Name,
@@ -226,7 +252,7 @@ pub struct Machine {
 }
 
 /// Memory over time.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct History {
     /// How many hours `free_mb` covers.
     pub hours: u64,
@@ -239,7 +265,7 @@ pub struct History {
 }
 
 /// Everything the screens need.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Facts {
     pub(crate) machine: Machine,
     pub(crate) items: Vec<Item>,
@@ -247,6 +273,43 @@ pub struct Facts {
 }
 
 impl Facts {
+    /// The machine they are about.
+    #[must_use]
+    pub const fn name(&self) -> &Name {
+        &self.machine.name
+    }
+
+    /// Its memory.
+    #[must_use]
+    pub const fn memory(&self) -> Memory {
+        self.machine.memory
+    }
+
+    /// Everything but the memory is the same.
+    #[must_use]
+    pub fn same_items(&self, other: &Self) -> bool {
+        self.items == other.items && self.history == other.history && self.machine.news == other.machine.news
+    }
+
+    /// A newer reading of the memory.
+    pub const fn remember(&mut self, memory: Memory) {
+        self.machine.memory = memory;
+    }
+
+    /// The same facts, last heard so many minutes ago.
+    #[must_use]
+    pub const fn heard(mut self, minutes: u64) -> Self {
+        self.machine.memory.minutes_old = minutes;
+        self
+    }
+
+    /// The same facts as one of several machines, with the name the owner knows it by.
+    #[must_use]
+    pub fn among(mut self, name: Name, others: Vec<(Name, Memory)>) -> Self {
+        (self.machine.name, self.machine.others) = (name, others);
+        self
+    }
+
     /// Everything that isn't a group.
     pub fn singles(&self) -> impl Iterator<Item = &Item> {
         self.items.iter().flat_map(|item| if item.parts.is_empty() { std::slice::from_ref(item) } else { &item.parts })
@@ -263,5 +326,22 @@ impl Facts {
     pub fn new(machine: Machine, mut items: Vec<Item>, history: History) -> Self {
         items.sort_by_key(|item| (item.case.verdict, std::cmp::Reverse(item.mb)));
         Self { machine, items, history }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn facts_from_another_machine_follow_the_same_rules() {
+        let facts = crate::sample_for_tests::facts();
+        let sent = serde_json::to_string(&facts).expect("sent");
+        assert_eq!(serde_json::from_str::<Facts>(&sent).expect("received"), facts);
+
+        let no_reason = r#"{"verdict":"LikelyFinished","finished":[],"needed":[],"unknown":[],"lose":"a","back":"b"}"#;
+        assert!(serde_json::from_str::<Case>(no_reason).is_err());
+        let name: Name = serde_json::from_str(r#""\u001b[31mred \u2588 and far too long for a name""#).expect("name");
+        assert!(!name.as_str().contains(['\u{1b}', '[', '\u{2588}']) && name.as_str().chars().count() <= Name::LIMIT, "{name:?}");
     }
 }

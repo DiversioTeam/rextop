@@ -162,6 +162,8 @@ fn owners(reading: &Reading) -> BTreeMap<Owner, Lot<'_>> {
         let closed = |tab: &String| reading.tabs.as_ref().is_some_and(|tabs| !tabs.contains_key(tab));
         let settled = reading.now - i64::try_from(root.started).unwrap_or(0) >= SETTLED;
         let owner = match (&root.tab, app(root)) {
+            // Our own, for a viewer on another machine. It has no tab and ends by itself.
+            _ if root.name == "rextop" && root.command.ends_with(" --serve") => Owner::Rest,
             (_, Some(app)) if adopted => Owner::App(app),
             _ if adopted && SHARED.contains(&root.name.as_str()) => Owner::Rest,
             (Some(tab), _) if settled && (adopted || closed(tab)) => Owner::LeftBehind(root.pid),
@@ -683,6 +685,13 @@ mod tests {
             assert_eq!(verdict(&reading, name), Verdict::CantTell, "{name}");
         }
         assert_eq!(verdict(&reading, "busy"), Verdict::InUse);
+    }
+
+    #[test]
+    fn our_own_helper_is_not_left_behind() {
+        let helper = |command: &str| judge(&reading(vec![program(300, 1, "rextop", command, Some("gone"))], vec![]), History::default());
+        assert_eq!(helper("rextop --serve").facts.items().iter().filter(|item| item.verdict() != Verdict::InUse).count(), 0);
+        assert_ne!(helper("rextop").facts.items().iter().filter(|item| item.verdict() != Verdict::InUse).count(), 0);
     }
 
     #[test]

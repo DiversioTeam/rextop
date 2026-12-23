@@ -2,6 +2,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use serde::{Deserialize, Serialize};
+
 use crate::facts::{Facts, Health, Id, Item, Verdict};
 use crate::words::Fact;
 
@@ -29,7 +31,7 @@ pub enum Key {
 }
 
 /// Who cleans up.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Agent {
     /// Claude Code.
     Claude,
@@ -44,7 +46,7 @@ impl Agent {
 }
 
 /// What the brief covers.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Scope {
     /// Nothing was marked: look at everything and suggest.
     WholeMachine,
@@ -53,7 +55,7 @@ pub enum Scope {
 }
 
 /// What the owner asked for. There is no "stop" and no "delete".
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Ask {
     /// Start an agent with a brief.
     Start(Agent, Scope),

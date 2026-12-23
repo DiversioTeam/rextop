@@ -7,7 +7,8 @@ Shows what a machine running Rex holds in memory. Written in Rust.
 
 Inside `crates/rextop/src`: `processes`, `rex`, `sessions` and `temp` ask the machine,
 `judge` decides what it means without touching the machine, `collect` puts them together
-and `brief` writes what an agent gets. Only `command.rs` starts programs.
+and `brief` writes what an agent gets. `fleet` shows the owner's other machines, where `serve`
+answers: each machine judges itself and acts on itself. Only `command.rs` starts programs.
 
 Rules:
 
@@ -16,6 +17,8 @@ Rules:
 - Never loosen a rule in `look`, raise a text limit or run `REXTOP_APPROVE_LOOK=1`
   to get a test to pass. Change the text or the data, or ask the owner.
 - rextop never stops, closes or deletes anything. An agent does, after the owner's yes.
+  The only exceptions are its own helpers, connections and socket.
+- Count up `VERSION` in `serve.rs` when what machines send each other changes.
 - Unknown is not zero. When the machine doesn't answer, say "can't tell".
 - It stays open for weeks: under 1% of one core, and nothing left behind when it ends.
 - `scripts/record-demo` makes the recording in the README again after the look changed.
