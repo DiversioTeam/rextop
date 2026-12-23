@@ -1,5 +1,7 @@
 
-  atlas  ● 30 GB free of 62.5                                         studio ●
+▌ atlas    ● 30 GB free of 62.5     4.6 GB likely finished
+  studio   ● 21 GB free of 48.0     1.2 GB likely finished
+  attic    rextop doesn't answer
 
   ████████████████████████████████████████████████████████████████████████████
 
@@ -10,22 +12,22 @@
   ✓ 10 browser drivers            700 MB  ━           app gone, agent working
 
   Can't tell                     13.1 GB
-    Chrome                        9.2 GB  ━━━━━━━━━━  10 pages, largest 2.4 GB
+    Chrome                        9.2 GB  ━━━━━━━━━━  largest page 2.4 GB
 ▌   Temp files ▾                  1.9 GB  ━━          last use unknown
       api-tests                   702 MB  ━           8,114 folders
       Playwright                  651 MB  ╸           last use unknown
       Not identified              298 MB  ╸           many small files
       Node cache                  249 MB  ╸           last use unknown
     6 quiet agents ▸              1.7 GB  ━━          quiet for 9h to 35h
-    3 test servers ▸              252 MB  ╸           nobody connected now
-
-  ↓ 1 more
+  ↓ 3 more
   ✓ 1 marked, 700 MB
   space mark   enter open   c clean up   h history   tab machine   q quit
 
 === colors ===
 
-  .....  G GG GG GGGG dd dddd                                         dddddd G
+G .....    G GG GG GGGG dd dddd     GGG GG GGGGGG GGGGGGGG
+  dddddd   G GG GG GGGG dd dddd     GGG GG GGGGGG GGGGGGGG
+  ddddd    dddddd ddddddd dddddd
 
   GGGGGGAAAAAAAAAAAAAAABBBBBBBBBBBBBBBBBBBffffffffffffffffffffffffffffffffffff
 
@@ -36,15 +38,13 @@
   G .. ....... .......            ... ..  G           ddd ddddd ddddd ddddddd
 
   AAAAA AAAA                     AAAA AA
-    ......                        ... ..  AAAAAAAAAA  dd dddddd ddddddd ddd dd
+    ......                        ... ..  AAAAAAAAAA  ddddddd dddd ddd dd
 A   .... ..... d                  ... ..  AA          dddd ddd ddddddd
       ddddddddd                   ... ..  A           ddddd ddddddd
       dddddddddd                  ... ..  A           dddd ddd ddddddd
       ddd dddddddddd              ... ..  A           dddd ddddd ddddd
       dddd ddddd                  ... ..  A           dddd ddd ddddddd
     . ..... ...... d              ... ..  AA          ddddd ddd dd dd ddd
-    . .... ....... d              ... ..  A           dddddd ddddddddd ddd
-
   d d dddd
   G G GGGGGGG GGG GG
   ..... dddd   ..... dddd   . ddddd dd   . ddddddd   ... ddddddd   . dddd

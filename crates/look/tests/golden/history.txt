@@ -9,10 +9,10 @@
       36h ago                                                  now
 
   Grew most today
-    Screenshots           +4.6 GB  ━━━━━━━━━━
-    Chrome                +3.1 GB  ━━━━━━╸
-    Agent scratch files   +2.2 GB  ━━━━━
-    Reviewer              +1.4 GB  ━━━
+    Old screenshots       +3.9 GB  ━━━━━━━━━━
+    Chrome                +3.1 GB  ━━━━━━━━
+    Agent scratch files   +2.2 GB  ━━━━━╸
+    Reviewer              +1.4 GB  ━━━╸
 
   Keeps coming back
     Screenshots          every test run
@@ -25,7 +25,7 @@
 
 === colors ===
 
-  ddddd  .......
+  .....  .......
 
   .... ......  dddd dd ddddd
 
@@ -35,10 +35,10 @@
       ddd ddd                                                  ddd
 
   .... .... .....
-    ...........           AAAA AA  AAAAAAAAAA
-    ......                AAAA AA  AAAAAAA
-    ..... ....... .....   AAAA AA  AAAAA
-    ........              AAAA AA  AAA
+    ... ...........       AAAA AA  AAAAAAAAAA
+    ......                AAAA AA  AAAAAAAA
+    ..... ....... .....   AAAA AA  AAAAAA
+    ........              AAAA AA  AAAA
 
   ..... ...... ....
     ...........          ddddd dddd ddd

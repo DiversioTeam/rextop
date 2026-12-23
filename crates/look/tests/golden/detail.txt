@@ -25,7 +25,7 @@
 
 === colors ===
 
-  ddddd  GGGGGG GGGGGGGG
+  .....  GGGGGG GGGGGGGG
 
   .. ....... .......                                    GGG GG
   dddddddd dddd ddddd d dddd dddddddd dd dd dddd
