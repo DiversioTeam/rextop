@@ -69,6 +69,7 @@ fn here(look: Look) -> Result<String, Failure> {
 }
 
 /// Text from another machine, made there for somebody on that machine.
+#[cfg(unix)]
 fn from(name: &str, look: Look, text: &str) -> String {
     let text = text.replace("`rextop brief`", &format!("`rextop brief --machine {name}`"));
     match look {
@@ -196,6 +197,7 @@ mod tests {
         assert!(parse("help status").is_ok_and(|found| found.rest == ["status"]));
     }
 
+    #[cfg(unix)]
     #[test]
     fn text_from_another_machine_points_back_to_it() {
         for look in [Look::Text, Look::Brief] {
