@@ -69,8 +69,8 @@ impl Viewers {
                 continue;
             }
             let Ok(ask) = serde_json::from_value(message["ask"].take()) else { continue };
-            let reply = latest.answer(&ask);
-            say(&lock(&stream), &json!({"reply": reply, "id": message["id"]}))?;
+            let (reply, place) = latest.answer(&ask);
+            say(&lock(&stream), &json!({"reply": reply, "place": place.map(|place| place.send()), "id": message["id"]}))?;
         }
         for viewer in lock(&self.0).iter_mut().filter(|viewer| Arc::ptr_eq(&viewer.stream, &stream)) {
             viewer.gone = true;

@@ -3,7 +3,7 @@
 use std::process::ExitCode;
 use std::time::Duration;
 
-use look::{Reply, words};
+use look::{Open, Reply, words};
 use rextop::collect::{Collector, Look, MEMORY_EVERY, machine_name};
 use rextop::{help, sample, status};
 
@@ -109,7 +109,7 @@ fn machines(json: bool) -> Result<String, Failure> {
     Ok(if json { format!("{:#}", status::machines(&all, answered)) } else { status::machines_text(&all, answered) })
 }
 
-fn open() -> Result<(), Failure> {
+fn open(first: Open) -> Result<(), Failure> {
     needs_screen()?;
     let mut collector = Collector::new()?;
     let listeners = collector.listeners();
@@ -117,7 +117,7 @@ fn open() -> Result<(), Failure> {
     let result = {
         let fleet = rextop::fleet::Fleet::new(&collector);
         let (tunnels, screen) = (fleet.tunnels(), fleet.clone());
-        let result = look::run(MEMORY_EVERY, move || screen.facts(collector.collect()), move |ask, machine| fleet.answer(&ask, &machine));
+        let result = look::run(first, MEMORY_EVERY, move || screen.facts(collector.collect()), move |ask, machine| fleet.answer(&ask, &machine));
         tunnels.end();
         result
     };
@@ -125,14 +125,14 @@ fn open() -> Result<(), Failure> {
     #[cfg(not(unix))]
     let result = {
         let latest = collector.latest();
-        look::run(MEMORY_EVERY, move || collector.collect(), move |ask, _| Some(latest.answer(&ask)))
+        look::run(first, MEMORY_EVERY, move || collector.collect(), move |ask, _| Some(latest.answer(&ask).0))
     };
     listeners.end();
     Ok(result?)
 }
 
 fn run(words: &[String]) -> Result<(), Failure> {
-    let Some((first, rest)) = words.split_first() else { return open() };
+    let Some((first, rest)) = words.split_first() else { return open(Open::Machine) };
     let command = match first.as_str() {
         "--brief" => "brief",
         "--sample" => "sample",
@@ -152,11 +152,12 @@ fn run(words: &[String]) -> Result<(), Failure> {
     let text = match command {
         "status" => look_at(options.machine.as_deref(), if options.json { Look::Json } else { Look::Text })?,
         "brief" => look_at(options.machine.as_deref(), Look::Brief)?,
+        "machines" if !options.json && look::has_screen() => return open(Open::Machines),
         "machines" => machines(options.json)?,
         "sample" => {
             needs_screen()?;
             let reply = |_, _| Some(Reply { note: words!(Fact, "This is sample data, so nothing happens"), copy: None });
-            return Ok(look::run(Duration::from_secs(3600), sample::facts, reply)?);
+            return Ok(look::run(Open::Machine, Duration::from_secs(3600), sample::facts, reply)?);
         }
         "manual" => help::manual(),
         "skill" => help::skill(),

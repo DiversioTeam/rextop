@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use terminal_colorsaurus::{QueryOptions, ThemeMode, theme_mode};
 
 use crate::facts::Facts;
-use crate::keys::{Ask, Key, View};
+use crate::keys::{Ask, Key, Page, View};
 use crate::paint::Theme;
 use crate::screens::first_look;
 use crate::words::{Fact, Name};
@@ -56,6 +56,15 @@ pub fn has_screen() -> bool {
     io::stdin().is_terminal() && io::stdout().is_terminal()
 }
 
+/// Where the screen starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Open {
+    /// What this machine holds.
+    Machine,
+    /// The list of machines.
+    Machines,
+}
+
 /// Everything that can wake the screen.
 pub(crate) enum News {
     Key(Key),
@@ -89,7 +98,8 @@ const fn key(code: KeyCode, control: bool) -> Option<Key> {
         KeyCode::Char(' ') => Key::Space,
         KeyCode::Enter => Key::Enter,
         KeyCode::Esc => Key::Esc,
-        KeyCode::Tab => Key::Tab,
+        KeyCode::Tab | KeyCode::Right => Key::Next,
+        KeyCode::BackTab | KeyCode::Left => Key::Previous,
         KeyCode::Char(c) => Key::Char(c),
         _ => return None,
     })
@@ -130,6 +140,9 @@ fn grow_old(facts: &mut Facts, (received, old_then): (SystemTime, u64)) -> bool 
     changed
 }
 
+/// For another machine to come on screen. After that, keys work again on the one that is still there.
+const SWITCH: Duration = Duration::from_secs(5);
+
 /// Draws when something changed, and only then. Returns how often it drew.
 pub(crate) fn drive<B: Backend>(
     terminal: &mut Terminal<B>,
@@ -137,6 +150,7 @@ pub(crate) fn drive<B: Backend>(
     news: &Receiver<News>,
     newest: &Newest,
     asks: &Sender<(Ask, Name)>,
+    open: Open,
     mut around: impl FnMut(bool) -> io::Result<()>,
 ) -> io::Result<usize>
 where
@@ -146,6 +160,8 @@ where
     let (mut views, mut facts, mut draws, mut dirty) = (BTreeMap::<String, View>::new(), None::<Box<Facts>>, 0, true);
     let on = |facts: Option<&Facts>| facts.map_or_else(String::new, |facts| facts.machine.name.as_str().to_owned());
     let (mut last_key, mut received) = (Instant::now(), (SystemTime::now(), 0));
+    // Another machine was asked for. Until it is here, no key may reach the one that is still on screen.
+    let mut switching = None::<Instant>;
     loop {
         let view = views.entry(on(facts.as_deref())).or_default();
         if dirty {
@@ -174,6 +190,7 @@ where
         for item in first.into_iter().chain(news.try_iter()) {
             let view = views.entry(on(facts.as_deref())).or_default();
             match item {
+                News::Key(pressed) if pressed != Key::Char('q') && switching.is_some_and(|since| since.elapsed() < SWITCH) => {}
                 News::Key(pressed) => {
                     (last_key, dirty) = (Instant::now(), true);
                     let ask = match &facts {
@@ -183,7 +200,10 @@ where
                     match ask {
                         Some(Ask::Quit) => return Ok(draws),
                         // With the machine on screen, because another one may be there by the time this is done.
-                        Some(ask) => asks.send((ask, facts.as_ref().map_or_else(|| Name::fit(""), |facts| facts.machine.name.clone()))).unwrap_or_default(),
+                        Some(ask) => {
+                            switching = ask.switches().then(Instant::now);
+                            asks.send((ask, facts.as_ref().map_or_else(|| Name::fit(""), |facts| facts.machine.name.clone()))).unwrap_or_default();
+                        }
                         None => {}
                     }
                 }
@@ -195,6 +215,15 @@ where
                         if last_key.elapsed() > SETTLE {
                             view.settle();
                         }
+                        if on(facts.as_deref()) != on(Some(&new)) {
+                            switching = None;
+                            if view.page == Page::Machines {
+                                view.go_to_list();
+                            }
+                        }
+                        if facts.is_none() && open == Open::Machines {
+                            views.entry(on(Some(&new))).or_default().page = Page::Machines;
+                        }
                         facts = Some(new);
                         dirty = true;
                     }
@@ -203,6 +232,7 @@ where
                     if let Some(text) = reply.copy {
                         execute!(io::stdout(), CopyToClipboard::to_clipboard_from(text))?;
                     }
+                    switching = None;
                     view.say(reply.note);
                     dirty = true;
                 }
@@ -220,9 +250,10 @@ where
 /// # Errors
 /// When the terminal can't be read or drawn.
 pub fn run(
+    open: Open,
     pause: Duration,
     mut collect: impl FnMut() -> Facts + Send + 'static,
-    mut answer: impl FnMut(Ask, Name) -> Option<Reply> + Send + 'static,
+    answer: impl Fn(Ask, Name) -> Option<Reply> + Send + Sync + 'static,
 ) -> io::Result<()> {
     let theme = theme(std::env::var_os("NO_COLOR").as_deref());
     let mut terminal = ratatui::try_init().inspect_err(|_| ratatui::restore())?;
@@ -246,20 +277,20 @@ pub fn run(
         }
     });
     thread::spawn(move || {
+        let answer = Arc::new(answer);
         for (ask, machine) in asked {
-            let sent = match answer(ask, machine) {
+            let (answer, send, hurry) = (Arc::clone(&answer), send.clone(), hurry.clone());
+            // Each on its own, so a machine that is slow to answer doesn't hold up the way to another.
+            thread::spawn(move || match answer(ask, machine) {
                 Some(reply) => send.send(News::Answer(reply)).is_ok(),
                 None => hurry.send(()).is_ok(),
-            };
-            if !sent {
-                return;
-            }
+            });
         }
     });
     let whole_frames = |begin| {
         if begin { execute!(io::stdout(), BeginSynchronizedUpdate) } else { execute!(io::stdout(), EndSynchronizedUpdate).and_then(|()| io::stdout().flush()) }
     };
-    let result = drive(&mut terminal, theme, &news, &newest, &asks, whole_frames);
+    let result = drive(&mut terminal, theme, &news, &newest, &asks, open, whole_frames);
     ratatui::restore();
     result.map(|_| ())
 }

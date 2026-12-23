@@ -35,7 +35,7 @@ It shows what coding agents left behind in memory.
    rextop skill > ~/.claude/skills/rextop/SKILL.md
    Codex, Antigravity, OpenCode and Pi read the first, Claude Code the second. If I use another
    agent, look up where it reads skills or instructions, and ask me before you change that file.
-4. Run `rextop status` and `rextop machines`. Tell me in a few lines what you installed, which
+4. Run `rextop status` and `rextop machines --json`. Tell me in a few lines what you installed, which
    agents know about it now, and how my memory looks.
 
 Don't stop, close or delete anything. Agents that are already open need a new session to see it.
@@ -61,7 +61,7 @@ Everything on screen is also there as text and JSON, for this machine and the ot
 ```sh
 rextop status --json
 rextop status --machine NAME
-rextop machines
+rextop machines --json
 ```
 
 `rextop help` is short. `rextop manual` is the full reference with every JSON field, exit
@@ -69,9 +69,11 @@ status and limit. It is inside the program, so an agent needs nothing else.
 
 ## All your machines
 
-rextop also shows the other machines in `rex hosts`. Their names and state are at the
-top right, and `tab` goes to the next one. What you do there happens there: the agent
-opens in a tab on that machine.
+`rextop machines` shows every machine in `rex hosts` on one live screen, and `enter` opens
+one. In `rextop`, `m` opens the same list, and `tab` or the arrows go from one machine to
+the next. Everything works there as it does here: marks, evidence, history and the clean-up.
+The agent opens in a tab on that machine, and Rex shows you that tab here. For this, turn
+on Remote Control in the Rex app. Without it, rextop tells you where the tab is.
 
 Install the same version of rextop on each machine. There is nothing else to set up. It
 starts itself there through Rex while you look and ends a minute after you stop. A
@@ -93,6 +95,7 @@ rextop
 | `space` | mark |
 | `enter` | open |
 | `c` | clean up |
+| `m` | all machines |
 | `h` | history |
 | `tab` | next machine |
 | `q` | quit |

@@ -7,8 +7,8 @@ version and needs no network and no source code.
 
 ## 0. For agents: read this first
 
-1. Never run `rextop` without a command. That opens a screen for people. Use `status`,
-   `brief` or `machines`.
+1. Never run `rextop` without a command, or `rextop machines` without `--json`. Those open a
+   screen for people. Use `status`, `brief` or `machines --json`.
 2. Start with `rextop status --json`. It says how much memory is free, what holds the rest,
    and for each item what speaks for and against it being finished.
 3. To clean up with the owner, run `rextop brief` and follow it. It says what to check, what
@@ -81,6 +81,9 @@ steps, the limits, then the list. In Markdown. Changes nothing.
 This machine and the others in `rex hosts`, each one once: whether it is on, whether rextop
 answers there, and its memory. Takes up to 25 seconds when one doesn't answer.
 
+In a terminal without `--json` it opens a live screen for people, which stays open until `q`.
+Agents always use `--json`.
+
 ### `rextop manual`, `rextop help [COMMAND]`, `rextop version`
 
 This text, a short help, and the version. They read nothing and start nothing.
@@ -99,7 +102,7 @@ Opens the screen with invented data.
 
 ## 4. Other machines
 
-NAME is what `rextop machines` or `rex hosts` calls it. Rex carries the connection. There is
+NAME is what `rextop machines --json` or `rex hosts` calls it. Rex carries the connection. There is
 no open port and nothing to set up, but the other machine needs a rextop that speaks the
 same version.
 

@@ -7,10 +7,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
-use look::{Ask, Facts, Memory, Name, Reply, words};
+use look::{Ask, Facts, Memory, Name, Reply, Rest, words};
 use serde_json::{Value, json};
 
-use crate::collect::{Collector, Latest, Look};
+use crate::collect::{Collector, Latest, Look, Place};
 use crate::command::{Listener, Rex};
 use crate::history::folder;
 use crate::rex::Listeners;
@@ -28,6 +28,8 @@ const HELLO: Duration = Duration::from_secs(5);
 /// For something the owner asked for.
 const ANSWER: Duration = Duration::from_secs(20);
 
+/// What came back, and the tab that should be on screen now.
+type Answer = (Reply, Option<Place>);
 type Conversation = Lines<BufReader<UnixStream>>;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -40,7 +42,7 @@ struct Link {
     seen: Option<(Facts, SystemTime)>,
     /// To ask for something. `None` while there is no connection.
     stream: Option<UnixStream>,
-    reply: Option<(u64, mpsc::Sender<Reply>)>,
+    reply: Option<(u64, mpsc::Sender<Answer>)>,
     /// Counts the questions, so a late answer isn't taken for the next one.
     asked: u64,
 }
@@ -77,7 +79,7 @@ impl Host {
         } else if let (Ok(reply), Some((id, waiting))) = (serde_json::from_value(message["reply"].take()), &link.reply)
             && message["id"] == *id
         {
-            waiting.send(reply).unwrap_or_default();
+            waiting.send((reply, Place::receive(&message["place"]))).unwrap_or_default();
         }
     }
 
@@ -148,7 +150,27 @@ impl Host {
         }
     }
 
-    fn ask(&self, ask: &Ask) -> Option<Reply> {
+    /// Shows a tab of that machine in the Rex app the owner is looking at now. Only when there is no doubt which app that is.
+    fn bring(&self, place: &Place) -> Option<()> {
+        let block = std::env::var("REX_BLOCK").ok()?;
+        let label = only_app(&Rex::ClientsOf(&block).ask()?, None)?.0;
+        let app = only_app(&Rex::Clients.ask_on(&self.label)?, Some(&label))?.1;
+        Rex::ShowIn(&app, &place.session, &place.window).run_on(&self.label).map(|_| ())
+    }
+
+    /// Does it over there, and shows it here.
+    fn act(&self, ask: &Ask) -> Option<Reply> {
+        let (mut reply, place) = self.ask(ask)?;
+        if place.is_some_and(|place| self.bring(&place).is_none()) {
+            reply.note = match ask {
+                Ask::Start(..) => words!(Fact, "New tab on {}. Rex can't show it here, so go there to answer it", self.name.as_str()),
+                _ => words!(Fact, "Chosen on {}, but Rex can't show it here", self.name.as_str()),
+            };
+        }
+        Some(reply)
+    }
+
+    fn ask(&self, ask: &Ask) -> Option<Answer> {
         let (send, receive) = mpsc::channel();
         let mut link = lock(&self.link);
         link.asked += 1;
@@ -158,6 +180,14 @@ impl Host {
         drop(link);
         receive.recv_timeout(ANSWER).ok()
     }
+}
+
+/// The name and ID of the one Rex app in this list, or of the one with this name.
+fn only_app(clients: &Value, name: Option<&str>) -> Option<(String, String)> {
+    let apps = clients["clients"].as_array()?.iter().filter(|client| client["info"]["kind"] == "app" && client["connection_state"] == "connected");
+    let mut apps = apps.filter_map(|app| Some((app["info"]["label"].as_str()?.to_owned(), app["client_id"].as_str()?.to_owned())));
+    let app = apps.by_ref().find(|(label, _)| name.is_none_or(|name| name == label))?;
+    apps.all(|(label, _)| name.is_some_and(|name| name != label)).then_some(app)
 }
 
 /// The machines Rex knows, without this one, and each only once however many names it has.
@@ -278,6 +308,8 @@ pub struct Fleet {
     hosts: Arc<Mutex<Vec<Arc<Host>>>>,
     /// `None` is this machine.
     shown: Arc<Mutex<Option<Name>>>,
+    /// Whether Rex could be asked for the others. `None` before the first try is over.
+    asked: Arc<Mutex<Option<bool>>>,
     tunnels: Listeners,
 }
 
@@ -290,13 +322,15 @@ impl Fleet {
             latest: collector.latest(),
             hosts: Arc::default(),
             shown: Arc::default(),
+            asked: Arc::default(),
             tunnels: Listeners::default(),
         };
-        let (hosts, tunnels, here) = (Arc::clone(&fleet.hosts), fleet.tunnels.clone(), fleet.here.clone());
+        let (hosts, tunnels, here, asked) = (Arc::clone(&fleet.hosts), fleet.tunnels.clone(), fleet.here.clone(), Arc::clone(&fleet.asked));
         thread::spawn(move || {
             let mut finder = Finder { hosts, tunnels, here, labels: BTreeSet::new(), machines: BTreeSet::new() };
             loop {
-                let _ = finder.look();
+                let answered = finder.look().is_some();
+                *lock(&asked) = Some(answered);
                 thread::sleep(LOOK_AGAIN);
             }
         });
@@ -322,8 +356,14 @@ impl Fleet {
         let mut all = self.all(here);
         let shown = lock(&self.shown).clone();
         let at = shown.and_then(|shown| all.iter().position(|(name, _)| *name == shown)).unwrap_or(0);
+        let silent: Vec<Name> = lock(&self.hosts).iter().map(|host| host.name.clone()).filter(|name| all.iter().all(|(known, _)| known != name)).collect();
+        let rest = match *lock(&self.asked) {
+            None => Rest::Looking,
+            Some(false) if silent.is_empty() && all.len() == 1 => Rest::Unknown,
+            Some(_) => Rest::Silent(silent),
+        };
         let (name, facts) = all.remove(at);
-        facts.among(name, all.into_iter().map(|(name, facts)| (name, facts.memory())).collect())
+        facts.among(name, at, all.into_iter().map(|(name, facts)| facts.as_other(name)).collect(), rest)
     }
 
     /// Does what the owner asked for while looking at this machine. Nothing to say means there is something else to see.
@@ -331,7 +371,11 @@ impl Fleet {
     pub fn answer(&self, ask: &Ask, machine: &Name) -> Option<Reply> {
         let say = |note| Some(Reply { note, copy: None });
         let hosts = lock(&self.hosts).clone();
-        if *ask == Ask::NextMachine {
+        if let Ask::Machine(name) = ask {
+            *lock(&self.shown) = Some(name.clone());
+            return None;
+        }
+        if matches!(ask, Ask::NextMachine | Ask::PreviousMachine) {
             let names: Vec<&Name> = std::iter::once(&self.here).chain(hosts.iter().filter(|host| host.facts().is_some()).map(|host| &host.name)).collect();
             if names.len() < 2 {
                 return say(if hosts.is_empty() {
@@ -343,12 +387,13 @@ impl Fleet {
             // From the one chosen last, which may not be on screen yet.
             let mut shown = lock(&self.shown);
             let at = names.iter().position(|name| *name == shown.as_ref().unwrap_or(machine)).unwrap_or(0);
-            *shown = Some(names[(at + 1) % names.len()].clone());
+            let step = if *ask == Ask::NextMachine { 1 } else { names.len() - 1 };
+            *shown = Some(names[(at + step) % names.len()].clone());
             return None;
         }
         match hosts.iter().find(|host| host.name == *machine) {
-            None => Some(self.latest.answer(ask)),
-            Some(host) => host.ask(ask).or_else(|| say(words!(Fact, "{} didn't answer. Look there before you try again", machine.as_str()))),
+            None => Some(self.latest.answer(ask).0),
+            Some(host) => host.act(ask).or_else(|| say(words!(Fact, "{} didn't answer. Look there before you try again", machine.as_str()))),
         }
     }
 }
@@ -363,7 +408,14 @@ mod tests {
     }
 
     fn fleet(hosts: Vec<Arc<Host>>) -> Fleet {
-        Fleet { here: Name::fit("desk"), latest: Latest::default(), hosts: Arc::new(Mutex::new(hosts)), shown: Arc::default(), tunnels: Listeners::default() }
+        Fleet {
+            here: Name::fit("desk"),
+            latest: Latest::default(),
+            hosts: Arc::new(Mutex::new(hosts)),
+            shown: Arc::default(),
+            asked: Arc::default(),
+            tunnels: Listeners::default(),
+        }
     }
 
     fn line(facts: &Facts) -> String {
@@ -391,6 +443,43 @@ mod tests {
             let _ = fleet.answer(&Ask::NextMachine, &Name::fit("desk"));
         }
         assert_eq!(name(&fleet.facts(sample::facts())), "desk");
+    }
+
+    #[test]
+    fn a_chosen_machine_is_shown_and_silent_ones_are_counted() {
+        let (near, far, off) = (host("near"), host("far"), host("off"));
+        let fleet = fleet(vec![Arc::clone(&near), Arc::clone(&far), off]);
+        let name = |facts: &Facts| facts.name().as_str().to_owned();
+        near.hear(&line(&sample::facts()));
+        far.hear(&line(&sample::facts()));
+        assert_eq!(fleet.answer(&Ask::Machine(Name::fit("far")), &Name::fit("desk")), None);
+        assert_eq!(name(&fleet.facts(sample::facts())), "far");
+        assert_eq!(fleet.answer(&Ask::Machine(Name::fit("desk")), &Name::fit("far")), None);
+        assert_eq!(name(&fleet.facts(sample::facts())), "desk");
+        let screen = || {
+            let mut view = look::View::default();
+            let facts = fleet.facts(sample::facts());
+            view.press(look::Key::Char('m'), &facts);
+            view.draw(&facts, 80, 24).text()
+        };
+        assert!(screen().contains("Looking for your other machines"));
+        *lock(&fleet.asked) = Some(true);
+        assert!(screen().contains("No answer from rextop on off"), "{}", screen());
+    }
+
+    #[test]
+    fn a_tab_is_only_shown_in_an_app_we_are_sure_about() {
+        let app = |label: &str, id: &str| json!({"client_id": id, "info": {"kind": "app", "label": label}, "connection_state": "connected"});
+        let all = json!({"clients": [app("laptop", "a"), {"client_id": "x", "info": {"kind": "cli"}, "connection_state": "connected"}, app("phone", "b")]});
+        let id = |clients: &Value, name| only_app(clients, name).map(|(_, id)| id);
+        assert_eq!(id(&all, Some("phone")).as_deref(), Some("b"));
+        assert_eq!(id(&all, Some("laptop")).as_deref(), Some("a"));
+        assert_eq!(id(&all, None), None, "two apps look at this session");
+        assert_eq!(id(&json!({"clients": [app("laptop", "a")]}), None).as_deref(), Some("a"));
+        assert_eq!(id(&json!({"clients": [app("laptop", "a"), app("laptop", "b")]}), Some("laptop")), None, "two with one name");
+        let place = Place { session: "s".into(), window: "w".into() };
+        assert_eq!(Place::receive(&place.send()), Some(place));
+        assert_eq!(Place::receive(&Value::Null), None, "an older rextop doesn't say");
     }
 
     #[test]

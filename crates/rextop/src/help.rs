@@ -11,7 +11,7 @@ Usage: rextop [COMMAND] [OPTIONS]
   rextop      Open the screen. For people: it needs a terminal
   status      One look at a machine: memory, and every item with its evidence
   brief       The same as instructions for an agent that cleans up with the owner
-  machines    This machine and the others Rex knows
+  machines    All your machines. A live screen in a terminal, text otherwise
   sample      Open the screen with invented data
   manual      The full manual, inside this program
   skill       A skill file that teaches an agent when to use rextop
@@ -34,7 +34,7 @@ const COMMANDS: [(&str, &str, &str); 8] = [
         "One look at a machine: free memory, and every item with what speaks for and against it being
 finished, what you would lose and how to get it back. Takes a few seconds. Changes nothing.
 
-  --machine NAME   Look at another machine. `rextop machines` lists the names
+  --machine NAME   Look at another machine. `rextop machines --json` lists the names
   --json           Print JSON. `rextop manual` explains every field
 
 Asking another machine starts rextop there for a minute. Nothing else happens on it.
@@ -56,10 +56,13 @@ Example: rextop brief",
     (
         "machines",
         "rextop machines [--json]",
-        "This machine and the others in `rex hosts`: whether each is on, whether rextop answers there,
+        "All your machines on one live screen. `enter` opens one, and everything rextop can do there works
+from here. With --json, or when it isn't run in a terminal, it prints once and ends.
+
+This machine and the others in `rex hosts`: whether each is on, whether rextop answers there,
 and its memory. Takes up to 25 seconds when one doesn't answer.
 
-  --json           Print JSON
+  --json           Print JSON. Agents always use this: it never opens the screen
 
 Asking another machine starts rextop there for a minute. Nothing else happens on it.
 

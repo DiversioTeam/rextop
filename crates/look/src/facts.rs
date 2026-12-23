@@ -238,6 +238,40 @@ impl Memory {
     }
 }
 
+/// Another machine, as much of it as the list of machines shows.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Other {
+    pub(crate) name: Name,
+    pub(crate) memory: Memory,
+    /// What it holds, by verdict.
+    pub(crate) holds: [u64; 3],
+}
+
+impl Other {
+    /// `holds` is what is likely finished, what nobody can tell about, and what is in use.
+    #[must_use]
+    pub const fn new(name: Name, memory: Memory, holds: [u64; 3]) -> Self {
+        Self { name, memory, holds }
+    }
+}
+
+/// What is known about the machines that aren't listed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Rest {
+    /// We are still looking.
+    Looking,
+    /// Rex can't be asked.
+    Unknown,
+    /// These are on, but rextop hasn't answered there.
+    Silent(Vec<Name>),
+}
+
+impl Default for Rest {
+    fn default() -> Self {
+        Self::Silent(vec![])
+    }
+}
+
 /// The machine on screen.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Machine {
@@ -248,7 +282,7 @@ pub struct Machine {
     /// One or two things worth knowing, most important first.
     pub news: Vec<Fact>,
     /// The other machines.
-    pub others: Vec<(Name, Memory)>,
+    pub others: Vec<Other>,
 }
 
 /// Memory over time.
@@ -270,6 +304,11 @@ pub struct Facts {
     pub(crate) machine: Machine,
     pub(crate) items: Vec<Item>,
     pub(crate) history: History,
+    /// Where this machine stands among the others. Only the rextop with the screen knows, so it isn't sent.
+    #[serde(skip)]
+    pub(crate) place: usize,
+    #[serde(skip)]
+    pub(crate) rest: Rest,
 }
 
 impl Facts {
@@ -311,9 +350,24 @@ impl Facts {
 
     /// The same facts as one of several machines, with the name the owner knows it by.
     #[must_use]
-    pub fn among(mut self, name: Name, others: Vec<(Name, Memory)>) -> Self {
-        (self.machine.name, self.machine.others) = (name, others);
+    pub fn among(mut self, name: Name, place: usize, others: Vec<Other>, rest: Rest) -> Self {
+        (self.machine.name, self.machine.others, self.place, self.rest) = (name, others, place, rest);
         self
+    }
+
+    /// The short form, for the list of machines.
+    #[must_use]
+    pub fn as_other(&self, name: Name) -> Other {
+        let sum = |verdict| self.items.iter().filter(|item| item.case.verdict == verdict).map(|item| item.mb).sum();
+        let holds = [Verdict::LikelyFinished, Verdict::CantTell, Verdict::InUse].map(sum);
+        Other { name, memory: self.machine.memory, holds }
+    }
+
+    /// Every machine, in an order that doesn't depend on which one is on screen. The first is the one the owner sits at.
+    pub(crate) fn machines(&self) -> Vec<Other> {
+        let mut all = self.machine.others.clone();
+        all.insert(self.place.min(all.len()), self.as_other(self.machine.name.clone()));
+        all
     }
 
     /// Everything that isn't a group.
@@ -331,7 +385,7 @@ impl Facts {
     #[must_use]
     pub fn new(machine: Machine, mut items: Vec<Item>, history: History) -> Self {
         items.sort_by_key(|item| (item.case.verdict, std::cmp::Reverse(item.mb)));
-        Self { machine, items, history }
+        Self { machine, items, history, place: 0, rest: Rest::default() }
     }
 }
 

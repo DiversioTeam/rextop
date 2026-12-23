@@ -28,6 +28,12 @@ pub enum Rex<'a> {
     Server,
     /// Shows a tab.
     Show(&'a str, &'a str),
+    /// The Rex apps and other programs that are connected.
+    Clients,
+    /// The same for one session.
+    ClientsOf(&'a str),
+    /// Shows a tab in one of these apps: app, session, tab.
+    ShowIn(&'a str, &'a str, &'a str),
     /// The other machines.
     Hosts,
     /// Starts rextop for a viewer on another machine, in a terminal without a tab. It ends by itself.
@@ -49,6 +55,9 @@ impl Rex<'_> {
             Self::Resume(session, block) => vec!["block", "call", "-s", session, "-b", block, "program_resume_records"],
             Self::Title(session, block) => vec!["block", "call", "-s", session, "-b", block, "title"],
             Self::Server => vec!["api", "call", "server.status"],
+            Self::Clients => vec!["client", "ls", "--json"],
+            Self::ClientsOf(session) => vec!["client", "ls", "-s", session, "--json"],
+            Self::ShowIn(client, ..) => vec!["--client", client, "do", "session.select"],
             Self::Hosts => vec!["hosts", "--json"],
             Self::Serve(_) => vec!["api", "call", "session.new_block"],
             Self::Forwards(session) => vec!["forward", "ls", "-s", session, "--json"],
@@ -60,7 +69,7 @@ impl Rex<'_> {
                     Agent::Codex => &["codex"],
                     Agent::Antigravity => &["agy", "--prompt-interactive"],
                 };
-                [&["window", "new", "Clean up", "-s", session, "-c", folder, "--interactive", "--keep-open", "--"], agent, &[message]].concat()
+                [&["window", "new", "Clean up", "-s", session, "-c", folder, "--json", "--interactive", "--keep-open", "--"], agent, &[message]].concat()
             }
         }
     }
@@ -83,6 +92,12 @@ impl Rex<'_> {
         serde_json::from_slice(&self.run_with(&[&server(host)])?).ok()
     }
 
+    /// Tells Rex on another machine.
+    #[must_use]
+    pub fn run_on(&self, host: &str) -> Option<Vec<u8>> {
+        self.run_with(&[&server(host)])
+    }
+
     fn run_with(&self, server: &[&str]) -> Option<Vec<u8>> {
         let options = match self {
             // Closes however it ends, so nothing hidden stays behind.
@@ -91,9 +106,14 @@ impl Rex<'_> {
                 "options": {"command": ["rextop", "--serve"], "exit": {"on_completion": true, "quick_exit_threshold_ms": 0}}
             })
             .to_string(),
+            Self::ShowIn(_, session, window) => serde_json::json!({"session_id": session, "window_id": window}).to_string(),
             _ => String::new(),
         };
-        let options: &[&str] = if options.is_empty() { &[] } else { &[&options] };
+        let options: &[&str] = match self {
+            Self::ShowIn(..) => &["--args", &options],
+            _ if options.is_empty() => &[],
+            _ => &[&options],
+        };
         run("rex", &[server, &["--autostart=false", "--timeout", "5s"], self.words().as_slice(), options].concat())
     }
 }

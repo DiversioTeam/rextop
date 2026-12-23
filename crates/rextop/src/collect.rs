@@ -6,6 +6,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use look::{Ask, Facts, Reply, Scope, words};
+use serde_json::{Value, json};
 
 use crate::brief::{brief, report};
 use crate::command::Rex;
@@ -169,6 +170,30 @@ impl Look {
     }
 }
 
+/// A tab in Rex, for a viewer on another machine who wants to see it there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Place {
+    /// Its session.
+    pub session: String,
+    /// The tab itself.
+    pub window: String,
+}
+
+impl Place {
+    /// As it goes from one machine to another.
+    #[must_use]
+    pub fn send(&self) -> Value {
+        json!({"session": self.session, "window": self.window})
+    }
+
+    /// The other way around.
+    #[must_use]
+    pub fn receive(sent: &Value) -> Option<Self> {
+        let text = |key: &str| sent[key].as_str().map(str::to_owned);
+        Some(Self { session: text("session")?, window: text("window")? })
+    }
+}
+
 impl Latest {
     /// What is known, once everything has been looked at.
     #[must_use]
@@ -189,7 +214,7 @@ impl Latest {
         latest.as_ref().map(|(reading, judged)| brief(reading, judged, scope))
     }
 
-    fn start(&self, agent: look::Agent, scope: &Scope) -> Option<()> {
+    fn start(&self, agent: look::Agent, scope: &Scope) -> Option<Place> {
         // A folder of its own: agents ask once whether they may trust it, and never remember that for the home folder.
         // One file each, so a second agent doesn't change the brief of the first.
         let (folder, name) = (folder(), format!("brief-{}.md", now()));
@@ -201,42 +226,42 @@ impl Latest {
         let tabs = latest.as_ref()?.0.tabs.as_ref()?;
         let session = tabs.get(&here).or_else(|| tabs.values().next())?.session.clone();
         drop(latest);
-        Rex::Start(&session, &folder.display().to_string(), agent, &message).run().map(|_| ())
+        let made = Rex::Start(&session, &folder.display().to_string(), agent, &message).ask()?;
+        Some(Place { window: made["window_id"].as_str().unwrap_or_default().to_owned(), session })
     }
 
-    fn show(&self, id: look::Id) -> Option<()> {
+    fn show(&self, id: look::Id) -> Option<Place> {
         let latest = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let (reading, judged) = latest.as_ref()?;
         let Some(Source::Tab(block)) = judged.sources.get(&id) else { return None };
         let tab = reading.tabs.as_ref()?.get(block)?.clone();
         drop(latest);
-        Rex::Show(&tab.session, &tab.window).run().map(|_| ())
+        Rex::Show(&tab.session, &tab.window).run()?;
+        Some(Place { session: tab.session, window: tab.window })
     }
 
-    /// Does what the owner asked for, and says how it went.
+    /// Does what the owner asked for, and says how it went. With the tab that should now be on screen.
     #[must_use]
-    pub fn answer(&self, ask: &Ask) -> Reply {
-        let say = |note| Reply { note, copy: None };
+    pub fn answer(&self, ask: &Ask) -> (Reply, Option<Place>) {
         // The owner may be looking from another machine.
         let here = look::Name::fit(&machine_name());
         let here = here.as_str();
+        let say = |note| Reply { note, copy: None };
         match ask {
-            Ask::Start(agent, scope) => say(match self.start(*agent, scope) {
-                Some(()) => words!(Fact, "New tab on {}. It will ask you before changing anything", here),
-                None => words!(Fact, "Rex could not open a new tab"),
-            }),
+            Ask::Start(agent, scope) => match self.start(*agent, scope) {
+                Some(place) => (say(words!(Fact, "New tab on {}. It will ask you before changing anything", here)), Some(place)),
+                None => (say(words!(Fact, "Rex could not open a new tab on {}", here)), None),
+            },
+            Ask::GoToTab(id) => match self.show(*id) {
+                Some(place) => (say(words!(Fact, "Rex on {} is showing that tab", here)), Some(place)),
+                None => (say(words!(Fact, "Rex could not show that tab on {}", here)), None),
+            },
             Ask::CopyBrief(scope) => {
                 let copy = self.brief(scope);
-                Reply {
-                    note: if copy.is_some() { words!(Fact, "Brief copied. Paste it into any agent on {}", here) } else { words!(Fact, "Nothing to copy yet") },
-                    copy,
-                }
+                let note = if copy.is_some() { words!(Fact, "Brief copied. Paste it into any agent on {}", here) } else { words!(Fact, "Nothing to copy yet") };
+                (Reply { note, copy }, None)
             }
-            Ask::GoToTab(id) => say(match self.show(*id) {
-                Some(()) => words!(Fact, "Rex on {} is showing that tab", here),
-                None => words!(Fact, "Rex could not show that tab"),
-            }),
-            Ask::NextMachine | Ask::Quit => say(words!(Fact, "There is only one machine")),
+            Ask::NextMachine | Ask::PreviousMachine | Ask::Machine(_) | Ask::Quit => (say(words!(Fact, "There is only one machine")), None),
         }
     }
 }
