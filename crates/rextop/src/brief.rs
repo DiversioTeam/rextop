@@ -26,7 +26,7 @@ const STEPS: &str = "## What to do
    - Program: end that exact number (`kill NUMBER`) after checking that its command and start time are still the same. Force it
      only if I agree. Services that have their own tool (dev-center, brew services) are stopped with that tool.
    - Temporary files: delete exactly the paths you listed.
-4. Run `rextop --brief` again and tell me what came back. If something keeps returning, name the program that leaves it behind
+4. Run `rextop brief` again and tell me what came back. If something keeps returning, name the program that leaves it behind
    and suggest a fix there.
 
 ## Never
@@ -86,7 +86,7 @@ pub fn brief(reading: &Reading, judged: &Judged, scope: &Scope) -> String {
     let os = std::env::consts::OS;
     let mut text = format!(
         "# Clean up this machine with me\n\nYou are on {} ({os}), where coding agents run in Rex tabs for weeks. Find what is no longer needed, show me, and\n\
-         free it only after I say yes. The numbers are from rextop; `rextop --brief` prints fresh ones.\n\n",
+         free it only after I say yes. The numbers are from rextop; `rextop brief` prints fresh ones.\n\n",
         look::Name::fit(&reading.name).as_str()
     );
     text += STEPS;
@@ -114,4 +114,19 @@ pub fn brief(reading: &Reading, judged: &Judged, scope: &Scope) -> String {
         describe(item, reading, judged, &mut text);
     }
     text
+}
+
+/// What is known, for reading, without any instructions.
+#[must_use]
+pub fn report(reading: &Reading, judged: &Judged) -> String {
+    let gb = |mb: u64| format!("{}.{} GB", mb / 1000, mb % 1000 / 100);
+    let mut text = format!("{}: {} free of {}\n", judged.facts.name().as_str(), gb(reading.memory.free_mb), gb(reading.memory.total_mb));
+    for news in judged.facts.news() {
+        text += &format!("{}\n", news.as_str());
+    }
+    text += "\n";
+    for item in judged.facts.items() {
+        describe(item, reading, judged, &mut text);
+    }
+    text + "\nThese are signs, not proof. `rextop brief` says how to clean up with the owner."
 }

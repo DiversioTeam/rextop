@@ -1,7 +1,7 @@
 //! The terminal itself. Drawing never waits for anything but a key or a new fact.
 
 use std::collections::BTreeMap;
-use std::io::{self, Write};
+use std::io::{self, IsTerminal as _, Write};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
@@ -40,6 +40,20 @@ pub struct Reply {
 /// When nobody reads it.
 pub fn print(text: &str) -> io::Result<()> {
     io::stdout().write_all(format!("{text}\n").as_bytes())
+}
+
+/// Says what went wrong, where it can't be mistaken for a result.
+///
+/// # Errors
+/// When nobody reads it.
+pub fn complain(text: &str) -> io::Result<()> {
+    io::stderr().write_all(format!("{text}\n").as_bytes())
+}
+
+/// Somebody is looking and can press keys.
+#[must_use]
+pub fn has_screen() -> bool {
+    io::stdin().is_terminal() && io::stdout().is_terminal()
 }
 
 /// Everything that can wake the screen.

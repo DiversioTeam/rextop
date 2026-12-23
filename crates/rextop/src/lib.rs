@@ -9,6 +9,7 @@ pub mod collect;
 pub mod command;
 #[cfg(unix)]
 pub mod fleet;
+pub mod help;
 pub mod history;
 pub mod judge;
 pub mod processes;
@@ -18,4 +19,5 @@ pub mod sample;
 #[cfg(unix)]
 pub mod serve;
 pub mod sessions;
+pub mod status;
 pub mod temp;

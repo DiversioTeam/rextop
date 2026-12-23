@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use look::Facts;
 use serde_json::{Value, json};
 
-use crate::collect::{Collector, Latest, MEMORY_EVERY};
+use crate::collect::{Collector, Latest, Look, MEMORY_EVERY};
 use crate::command::{self, Rex};
 
 /// What both sides must agree on. Counts up when the facts change their shape.
@@ -22,6 +22,9 @@ pub const VERSION: u64 = 1;
 pub const HEARTBEAT: Duration = Duration::from_secs(20);
 /// After the last viewer left.
 const LINGER: Duration = Duration::from_secs(60);
+
+/// Reading very many temporary files takes this long at most.
+const COUNTING: Duration = Duration::from_secs(45);
 
 struct Viewer {
     stream: Arc<Mutex<UnixStream>>,
@@ -55,8 +58,18 @@ impl Viewers {
         let stream = Arc::new(Mutex::new(stream));
         lock(&self.0).push(Viewer { stream: Arc::clone(&stream), new: true, gone: false });
         for line in lines.map_while(Result::ok) {
-            let ask = serde_json::from_str::<Value>(&line).ok().and_then(|mut message| serde_json::from_value(message["ask"].take()).ok());
-            let Some(ask) = ask else { continue };
+            let mut message: Value = serde_json::from_str(&line).unwrap_or_default();
+            if let Some(look) = message["want"].as_str().and_then(Look::from_word) {
+                let start = Instant::now();
+                let mut text = latest.text(look);
+                while text.is_none() && start.elapsed() < COUNTING {
+                    thread::sleep(Duration::from_millis(200));
+                    text = latest.text(look);
+                }
+                say(&lock(&stream), &json!({"text": text}))?;
+                continue;
+            }
+            let Ok(ask) = serde_json::from_value(message["ask"].take()) else { continue };
             let reply = latest.answer(&ask);
             say(&lock(&stream), &json!({"reply": reply}))?;
         }
@@ -111,6 +124,8 @@ pub fn serve() -> io::Result<()> {
     // Another one is already doing this.
     let Some(listener) = command::listen()? else { return Ok(()) };
     let mut collector = Collector::new()?;
+    // The first answer may be the only one, and use of the processor needs two readings.
+    thread::sleep(Duration::from_millis(500));
     let (latest, listeners, viewers) = (collector.latest(), collector.listeners(), Viewers::default());
     let door = viewers.clone();
     thread::spawn(move || {

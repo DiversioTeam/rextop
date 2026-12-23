@@ -7,13 +7,14 @@ use std::time::{Duration, Instant};
 
 use look::{Ask, Facts, Reply, Scope, words};
 
-use crate::brief::brief;
+use crate::brief::{brief, report};
 use crate::command::Rex;
 use crate::history::{Past, folder, open};
 use crate::judge::{Judged, Source, UNTOUCHED, judge};
 use crate::processes::Processes;
 use crate::reading::{Process, Reading, Temp};
 use crate::rex::{Listeners, Tabs};
+use crate::status::status;
 use crate::{sessions, temp};
 
 /// Reading thousands of files is the slowest part, and they change little.
@@ -139,7 +140,48 @@ impl Collector {
     }
 }
 
+/// A look at a machine without the screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Look {
+    /// For reading.
+    Text,
+    /// For programs.
+    Json,
+    /// For an agent that cleans up.
+    Brief,
+}
+
+impl Look {
+    /// How machines call it between them.
+    #[must_use]
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Text => "text",
+            Self::Json => "json",
+            Self::Brief => "brief",
+        }
+    }
+
+    /// The other way around.
+    #[must_use]
+    pub fn from_word(word: &str) -> Option<Self> {
+        [Self::Text, Self::Json, Self::Brief].into_iter().find(|look| look.word() == word)
+    }
+}
+
 impl Latest {
+    /// What is known, once everything has been looked at.
+    #[must_use]
+    pub fn text(&self, look: Look) -> Option<String> {
+        let latest = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let (reading, judged) = latest.as_ref().filter(|(reading, _)| reading.temp.is_some())?;
+        Some(match look {
+            Look::Text => report(reading, judged),
+            Look::Json => format!("{:#}", status(reading, judged)),
+            Look::Brief => brief(reading, judged, &Scope::WholeMachine),
+        })
+    }
+
     /// The brief for these items.
     #[must_use]
     pub fn brief(&self, scope: &Scope) -> Option<String> {

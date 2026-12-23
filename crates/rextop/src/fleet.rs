@@ -10,7 +10,7 @@ use std::time::{Duration, Instant, SystemTime};
 use look::{Ask, Facts, Memory, Name, Reply, words};
 use serde_json::{Value, json};
 
-use crate::collect::{Collector, Latest};
+use crate::collect::{Collector, Latest, Look};
 use crate::command::{Listener, Rex};
 use crate::history::folder;
 use crate::rex::Listeners;
@@ -48,6 +48,12 @@ struct Host {
     /// Its end of the connection on this machine.
     socket: std::path::PathBuf,
     link: Mutex<Link>,
+}
+
+/// Our end of the connection to a machine. The same for every rextop here, so they can share it.
+fn socket(machine: &str) -> std::path::PathBuf {
+    let short: String = machine.chars().filter(char::is_ascii_alphanumeric).take(12).collect();
+    folder().join(format!("to-{short}.sock"))
 }
 
 impl Host {
@@ -157,8 +163,7 @@ impl Finder {
         // Two machines with one name would look like the same one.
         let taken = |name: &Name| *name == self.here || lock(&self.hosts).iter().any(|host| host.name == *name);
         let name = Some(Name::fit(label)).filter(|name| !taken(name)).unwrap_or_else(|| Name::fit(&format!("{} {label}", machine.get(..4).unwrap_or("Rex"))));
-        let short: String = machine.chars().filter(char::is_ascii_alphanumeric).take(12).collect();
-        let host = Host { label: label.to_owned(), name, socket: folder().join(format!("to-{short}.sock")), link: Mutex::default() };
+        let host = Host { label: label.to_owned(), name, socket: socket(machine), link: Mutex::default() };
         Some(Arc::new(host))
     }
 
@@ -180,6 +185,60 @@ impl Finder {
         }
         Some(())
     }
+}
+
+/// A machine Rex knows by this name, for one question. Without its ID when it is off.
+fn find(label: &str) -> Option<Host> {
+    let status = Rex::Server.ask_on(label)?;
+    let machine = status["host_id"].as_str()?;
+    Some(Host { label: label.to_owned(), name: Name::fit(label), socket: socket(machine), link: Mutex::default() })
+}
+
+fn labels() -> Vec<String> {
+    let answer = Rex::Hosts.ask().unwrap_or_default();
+    answer["hosts"].as_array().into_iter().flatten().filter_map(|host| host["host"]["label"].as_str().map(str::to_owned)).collect()
+}
+
+/// One look at another machine.
+///
+/// # Errors
+/// What went wrong, for the owner.
+pub fn look_at(label: &str, look: Look) -> Result<String, String> {
+    if !labels().iter().any(|known| known == label) {
+        return Err(format!("Rex knows no machine called {label}. `rextop machines` lists them"));
+    }
+    let host = find(label).ok_or_else(|| format!("Rex doesn't answer on {label}"))?;
+    let tunnels = Listeners::default();
+    let ask = || {
+        let (stream, lines) = host.greet().or_else(|| host.open(&tunnels))?;
+        say(&stream, &json!({"want": look.word()})).ok()?;
+        let answers = lines.map_while(Result::ok).filter_map(|line| serde_json::from_str::<Value>(&line).ok());
+        answers.into_iter().find_map(|message| message["text"].as_str().map(str::to_owned))
+    };
+    let text = ask();
+    tunnels.end();
+    text.ok_or_else(|| format!("rextop doesn't answer on {label}. It needs this version of rextop and an open Rex session there"))
+}
+
+/// Every machine once: name, whether it is on, and its memory if rextop answers there.
+#[must_use]
+pub fn machines() -> Vec<(String, bool, Option<Memory>)> {
+    let here = Rex::Server.ask().and_then(|status| status["host_id"].as_str().map(socket));
+    let found: Vec<(String, Option<Host>)> = thread::scope(|scope| {
+        let asked: Vec<_> = labels().into_iter().map(|label| scope.spawn(move || (find(&label), label))).collect();
+        asked.into_iter().filter_map(|one| one.join().ok()).map(|(host, label)| (label, host)).collect()
+    });
+    let mut known: BTreeSet<_> = here.into_iter().collect();
+    let once: Vec<_> = found.into_iter().filter(|(_, host)| host.as_ref().is_none_or(|host| known.insert(host.socket.clone()))).collect();
+    let memory = |label: &str| {
+        let text = look_at(label, Look::Json).ok()?;
+        crate::status::read_memory(&serde_json::from_str(&text).ok()?)
+    };
+    thread::scope(|scope| {
+        let asked: Vec<_> =
+            once.iter().map(|(label, host)| scope.spawn(move || (label.clone(), host.is_some(), host.as_ref().and_then(|_| memory(label))))).collect();
+        asked.into_iter().filter_map(|one| one.join().ok()).collect()
+    })
 }
 
 /// This machine and the others, one of them on screen.

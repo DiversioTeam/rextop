@@ -1,0 +1,98 @@
+//! One look at a machine for a program or an agent, without the screen.
+
+use look::{Item, Memory, Verdict};
+use serde_json::{Value, json};
+
+use crate::judge::{Judged, Source};
+use crate::reading::{Reading, units};
+
+/// Thousandths of a GB as GB.
+fn gb(mb: u64) -> f64 {
+    f64::from(u32::try_from(mb).unwrap_or(u32::MAX)) / 1000.0
+}
+
+fn memory(memory: &Memory) -> Value {
+    json!({"free_gb": gb(memory.free_mb), "total_gb": gb(memory.total_mb), "waiting": memory.waiting})
+}
+
+fn place(source: Option<&Source>, reading: &Reading) -> Value {
+    match source {
+        Some(Source::Tab(block)) => {
+            let agent = reading.tabs.as_ref().and_then(|tabs| tabs.get(block)?.agent.as_ref()).filter(|agent| !agent.resume.is_empty());
+            json!({"kind": "tab", "block": block, "resume": agent.map(|agent| json!({"folder": agent.folder, "command": agent.resume}))})
+        }
+        Some(Source::Program(pid, started)) => json!({"kind": "program", "pid": pid, "started_at": started}),
+        Some(Source::Temp(name, paths, old)) => json!({"kind": "files", "name": name, "paths": paths, "only_untouched": old}),
+        None => Value::Null,
+    }
+}
+
+fn item(one: &Item, reading: &Reading, judged: &Judged) -> Value {
+    let verdict = match one.verdict() {
+        Verdict::LikelyFinished => "likely_finished",
+        Verdict::CantTell => "cant_tell",
+        Verdict::InUse => "in_use",
+    };
+    let mut raw = json!(one);
+    let mut take = |key: &str| raw[key].take();
+    let (why, what, mut case) = (take("why"), take("what"), take("case"));
+    let mut case = |key: &str| case[key].take();
+    json!({
+        "name": one.name().as_str(), "verdict": verdict, "gb": gb(one.size_mb()), "why": why, "what": what,
+        "may_be_finished": case("finished"), "may_be_needed": case("needed"), "not_known": case("unknown"),
+        "lose": case("lose"), "get_back": case("back"),
+        "where": if one.parts().is_empty() { place(judged.sources.get(&one.id()), reading) } else { Value::Null },
+        "parts": one.parts().iter().map(|part| item(part, reading, judged)).collect::<Vec<_>>(),
+    })
+}
+
+/// Everything known about this machine. `docs/manual.md` explains it.
+#[must_use]
+pub fn status(reading: &Reading, judged: &Judged) -> Value {
+    let (total, used) = reading.swap_kb;
+    json!({
+        "schema": "rextop.status", "version": 1, "taken_at": reading.now, "machine": reading.name, "system": std::env::consts::OS,
+        "memory": memory(&reading.memory), "swap": {"used_gb": gb(units(used)), "total_gb": gb(units(total))},
+        "news": judged.facts.news(), "rex_answered": reading.tabs.is_some(),
+        "items": judged.facts.items().iter().map(|one| item(one, reading, judged)).collect::<Vec<_>>(),
+    })
+}
+
+/// The memory out of a status from another machine.
+#[must_use]
+pub fn read_memory(status: &Value) -> Option<Memory> {
+    let mb = |key: &str| status["memory"][key].as_f64().and_then(|gb| format!("{:.0}", gb * 1000.0).parse().ok());
+    Some(Memory { total_mb: mb("total_gb")?, free_mb: mb("free_gb")?, waiting: status["memory"]["waiting"].as_bool()?, minutes_old: 0 })
+}
+
+/// The machines: name, whether it is this one, whether it is on, and its memory if rextop answered.
+#[must_use]
+pub fn machines(all: &[(String, bool, bool, Option<Memory>)]) -> Value {
+    let all: Vec<Value> = all
+        .iter()
+        .map(|(name, here, on, found)| json!({"name": name, "here": here, "on": on, "rextop": found.is_some(), "memory": found.as_ref().map(memory)}))
+        .collect();
+    json!({"schema": "rextop.machines", "version": 1, "machines": all})
+}
+
+/// The same for reading.
+#[must_use]
+pub fn machines_text(all: &[(String, bool, bool, Option<Memory>)]) -> String {
+    let line = |(name, here, on, found): &(String, bool, bool, Option<Memory>)| {
+        let state = match found {
+            Some(memory) => format!("{:.1} GB free of {:.1}", gb(memory.free_mb), gb(memory.total_mb)),
+            None if *on => "on, but this version of rextop doesn't answer there".to_owned(),
+            None => "Rex doesn't answer there".to_owned(),
+        };
+        format!("{name}: {state}{}", if *here { " (this machine)" } else { "" })
+    };
+    all.iter().map(line).collect::<Vec<_>>().join("\n")
+}
+
+#[cfg(test)]
+pub(crate) fn sample() -> (Reading, Judged) {
+    let facts = crate::sample::facts();
+    let reading =
+        Reading { now: 1, name: "studio".into(), memory: facts.memory(), swap_kb: (0, 0), processes: vec![], rex_started: 0, tabs: None, temp: Some(vec![]) };
+    (reading, Judged { facts, sources: std::collections::BTreeMap::new() })
+}
