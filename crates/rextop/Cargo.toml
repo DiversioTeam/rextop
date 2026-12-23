@@ -9,7 +9,7 @@ publish.workspace = true
 [dependencies]
 jiff = "0.2"
 look = { path = "../look" }
-serde_json = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 
 [target.'cfg(not(target_os = "freebsd"))'.dependencies]

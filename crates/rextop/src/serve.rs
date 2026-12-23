@@ -12,15 +12,18 @@ use std::time::{Duration, Instant};
 use look::Facts;
 use serde_json::{Value, json};
 
-use crate::collect::{Collector, Latest, MEMORY_EVERY};
+use crate::collect::{Collector, Latest, Look, MEMORY_EVERY};
 use crate::command::{self, Door, Rex};
 
 /// What both sides must agree on. Counts up when the facts change their shape.
-pub const VERSION: u64 = 1;
+pub const VERSION: u64 = 2;
 /// Something is said at least this often, so silence means the connection is gone.
 pub const HEARTBEAT: Duration = Duration::from_secs(20);
 /// After the last viewer left.
 const LINGER: Duration = Duration::from_secs(60);
+
+/// Reading very many temporary files takes this long at most.
+pub const COUNTING: Duration = Duration::from_secs(45);
 
 struct Viewer {
     stream: Arc<Mutex<UnixStream>>,
@@ -55,6 +58,16 @@ impl Viewers {
         lock(&self.0).push(Viewer { stream: Arc::clone(&stream), new: true, gone: false });
         for line in lines.map_while(Result::ok) {
             let mut message: Value = serde_json::from_str(&line).unwrap_or_default();
+            if let Some(look) = message["want"].as_str().and_then(Look::from_word) {
+                let start = Instant::now();
+                let mut text = latest.text(look);
+                while text.is_none() && start.elapsed() < COUNTING {
+                    thread::sleep(Duration::from_millis(200));
+                    text = latest.text(look);
+                }
+                say(&lock(&stream), &json!({"text": text}))?;
+                continue;
+            }
             let Ok(ask) = serde_json::from_value(message["ask"].take()) else { continue };
             let reply = latest.answer(&ask);
             say(&lock(&stream), &json!({"reply": reply, "id": message["id"]}))?;
@@ -110,6 +123,8 @@ pub fn serve() -> io::Result<()> {
     let Some(door) = Door::open(command::socket().ok_or(io::ErrorKind::NotFound)?)? else { return Ok(()) };
     let listener = door.listener.try_clone()?;
     let mut collector = Collector::new()?;
+    // The first answer may be the only one, and use of the processor needs two readings.
+    thread::sleep(Duration::from_millis(500));
     let (latest, listeners, viewers) = (collector.latest(), collector.listeners(), Viewers::default());
     let hall = viewers.clone();
     thread::spawn(move || {

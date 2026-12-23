@@ -285,6 +285,12 @@ impl Facts {
         self.machine.memory
     }
 
+    /// One or two things worth knowing.
+    #[must_use]
+    pub fn news(&self) -> &[Fact] {
+        &self.machine.news
+    }
+
     /// Everything but the memory is the same.
     #[must_use]
     pub fn same_items(&self, other: &Self) -> bool {

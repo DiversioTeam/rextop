@@ -343,7 +343,7 @@ impl Judge<'_> {
                 );
                 ("programs", words!(Why, "its tab is closed"), case.finished(ended()))
             } else if !ports.is_empty() {
-                let case = Case::cant_tell(words!(Fact, "Whether you still open it in a browser"), words!(Fact, "A running server"), back());
+                let case = Case::cant_tell(words!(Fact, "Whether you still use it"), words!(Fact, "A running server"), back());
                 ("servers", words!(Why, "nobody connected now"), case.finished(ended()).finished(words!(Fact, "Nobody is connected to it now")))
             } else {
                 let case = Case::cant_tell(words!(Fact, "Whether its job is done"), words!(Fact, "The job, if it isn't done"), back()).finished(ended());
@@ -421,7 +421,7 @@ impl Judge<'_> {
 
     fn temp_item(&mut self, temp: &Temp) -> Item {
         let (quiet, key) = (self.reading.now - temp.changed, id(("temp", &temp.name, temp.open, temp.old)));
-        self.sources.insert(key, Source::Temp(temp.name.clone(), temp.paths.clone(), temp.old));
+        self.sources.insert(key, Source::Temp(temp.name.clone(), temp.paths.clone(), temp.old && !temp.open));
         let what = words!(Fact, "{} in the temporary folder, kept in memory", plural(temp.count.try_into().unwrap_or(usize::MAX), "item", "items"));
         let (lose, back) = (|| words!(Fact, "The files, for good"), || words!(Fact, "Only by running what made them again"));
         let (why, case) = if temp.open {
@@ -473,7 +473,7 @@ impl Judge<'_> {
         let what = || words!(Fact, "Files in the temporary folder, kept in memory until deleted");
         self.items.extend(one_or_group("temp", unsure, |parts| {
             let case = Case::cant_tell(words!(Fact, "Whether someone still needs them"), lose(), back());
-            Item::group(id("temp"), words!(Name, "Temp files"), words!(Why, "last use unknown"), what(), case, parts)
+            Item::group(id("temp"), words!(Name, "Temp files"), words!(Why, "maybe still needed"), what(), case, parts)
         }));
         self.items.extend(one_or_group("temp used", used, |parts| {
             let case = Case::in_use(words!(Fact, "Running programs use them"), lose(), back());
