@@ -118,13 +118,16 @@ pub fn socket() -> Option<PathBuf> {
 /// When there is no place for it.
 #[cfg(unix)]
 pub fn listen() -> std::io::Result<Option<UnixListener>> {
-    use std::os::unix::fs::{DirBuilderExt as _, FileTypeExt as _, PermissionsExt as _};
+    use std::os::unix::fs::{DirBuilderExt as _, FileTypeExt as _, OpenOptionsExt as _, PermissionsExt as _};
     let path = socket().ok_or(std::io::ErrorKind::NotFound)?;
+    let folder = path.parent().unwrap_or(&path);
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(folder)?;
+    // Two that start at once would take the socket from each other. Held until this function ends.
+    let lock = std::fs::OpenOptions::new().create(true).append(true).mode(0o600).open(path.with_extension("lock"))?;
+    lock.lock()?;
     if UnixStream::connect(&path).is_ok() {
         return Ok(None);
     }
-    let folder = path.parent().unwrap_or(&path);
-    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(folder)?;
     if std::fs::symlink_metadata(&path).is_ok_and(|file| file.file_type().is_socket()) {
         // The reviewed exception: rextop's own socket, and nobody answers on it.
         #[allow(clippy::disallowed_methods)]

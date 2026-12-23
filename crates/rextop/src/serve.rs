@@ -55,10 +55,10 @@ impl Viewers {
         let stream = Arc::new(Mutex::new(stream));
         lock(&self.0).push(Viewer { stream: Arc::clone(&stream), new: true, gone: false });
         for line in lines.map_while(Result::ok) {
-            let ask = serde_json::from_str::<Value>(&line).ok().and_then(|mut message| serde_json::from_value(message["ask"].take()).ok());
-            let Some(ask) = ask else { continue };
+            let mut message: Value = serde_json::from_str(&line).unwrap_or_default();
+            let Ok(ask) = serde_json::from_value(message["ask"].take()) else { continue };
             let reply = latest.answer(&ask);
-            say(&lock(&stream), &json!({"reply": reply}))?;
+            say(&lock(&stream), &json!({"reply": reply, "id": message["id"]}))?;
         }
         for viewer in lock(&self.0).iter_mut().filter(|viewer| Arc::ptr_eq(&viewer.stream, &stream)) {
             viewer.gone = true;
