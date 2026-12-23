@@ -3,16 +3,17 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead as _, BufReader, Lines};
 use std::os::unix::net::UnixStream;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
-use look::{Ask, Facts, Memory, Name, Reply, Rest, words};
+use look::{Ask, Facts, Memory, Name, Other, Reply, State, words};
 use serde_json::{Value, json};
 
 use crate::collect::{Collector, Latest, Look, Place};
 use crate::command::{Listener, Rex};
-use crate::history::folder;
+use crate::history::{folder, open};
 use crate::rex::Listeners;
 use crate::serve::{COUNTING, HEARTBEAT, VERSION, say};
 
@@ -46,7 +47,23 @@ struct Link {
     waiting: BTreeMap<u64, mpsc::Sender<Answer>>,
     /// Counts the questions, so a late answer isn't taken for the next one.
     asked: u64,
+    way: Way,
 }
+
+/// How far we got with a machine that has not said anything yet.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Way {
+    #[default]
+    Connecting,
+    Silent,
+    Off,
+}
+
+/// Tells the screen that there is something new.
+type Bell = mpsc::Sender<()>;
+
+/// The machines of last time, so they are in their places at once.
+const MACHINES: &str = "machines.json";
 
 struct Host {
     /// What Rex calls it.
@@ -55,6 +72,8 @@ struct Host {
     /// Its end of the connection on this machine.
     socket: std::path::PathBuf,
     link: Mutex<Link>,
+    /// Rex doesn't know it any more.
+    gone: AtomicBool,
 }
 
 /// Our end of the connection to a machine. The same for every rextop here, so they can share it.
@@ -99,12 +118,13 @@ impl Host {
     fn open(&self, tunnels: &Listeners) -> Option<(UnixStream, Conversation)> {
         let sessions = Rex::Sessions.ask_on(&self.label)?;
         let session = sessions["sessions"][0]["session_id"].as_str()?;
-        Rex::Serve(session).ask_on(&self.label)?;
+        // The way there needs a moment too, so it comes first.
         let tunnel = Listener::forward(&self.label, session, &self.socket)?;
+        Rex::Serve(session).ask_on(&self.label)?;
         tunnels.change(|all| _ = all.insert(self.label.clone(), tunnel))?;
         let start = Instant::now();
         while start.elapsed() < START {
-            thread::sleep(Duration::from_millis(500));
+            thread::sleep(Duration::from_millis(100));
             if let Some(connected) = self.greet() {
                 return Some(connected);
             }
@@ -121,10 +141,27 @@ impl Host {
         // The way there ends with `tunnels`.
     }
 
-    fn follow(&self, stream: UnixStream, lines: Conversation) {
+    /// How its line looks as long as it has never answered.
+    fn state(&self) -> State {
+        match lock(&self.link).way {
+            Way::Connecting => State::Connecting,
+            Way::Silent => State::Silent,
+            Way::Off => State::Off,
+        }
+    }
+
+    fn is_gone(&self) -> bool {
+        self.gone.load(Ordering::Relaxed)
+    }
+
+    fn follow(&self, stream: UnixStream, lines: Conversation, bell: &Bell) {
         lock(&self.link).stream = Some(stream);
         for line in lines.map_while(Result::ok) {
             self.hear(&line);
+            bell.send(()).unwrap_or_default();
+            if self.is_gone() {
+                break;
+            }
         }
         let mut link = lock(&self.link);
         link.stream = None;
@@ -132,18 +169,21 @@ impl Host {
     }
 
     /// Keeps the connection for as long as rextop runs.
-    fn stay(&self, tunnels: &Listeners) {
+    fn stay(&self, tunnels: &Listeners, bell: &Bell) {
         let mut wait = FIRST_RETRY;
-        loop {
+        while !self.is_gone() {
             // Another rextop on this machine may have a way there already.
             if let Some((stream, lines)) = self.greet().or_else(|| self.open(tunnels)) {
-                self.follow(stream, lines);
+                self.follow(stream, lines, bell);
                 wait = FIRST_RETRY;
             }
             if tunnels.change(|all| _ = all.remove(&self.label)).is_none() {
                 return;
             }
-            if Rex::Server.ask_on(&self.label).is_none() {
+            let off = Rex::Server.ask_on(&self.label).is_none();
+            lock(&self.link).way = if off { Way::Off } else { Way::Silent };
+            bell.send(()).unwrap_or_default();
+            if off {
                 thread::sleep(LOOK_AGAIN);
             } else {
                 thread::sleep(wait);
@@ -212,40 +252,97 @@ struct Finder {
     here: Name,
     labels: BTreeSet<String>,
     machines: BTreeSet<String>,
+    /// Every name Rex has for a machine, and its ID.
+    known: BTreeMap<String, String>,
+    bell: Bell,
 }
 
 impl Finder {
     /// A machine to connect to, unless we know it under another name.
     fn new_one(&mut self, label: &str, machine: &str) -> Option<Arc<Host>> {
         self.labels.insert(label.to_owned());
+        self.known.insert(label.to_owned(), machine.to_owned());
         if !self.machines.insert(machine.to_owned()) {
             return None;
         }
         // Two machines with one name would look like the same one.
         let taken = |name: &Name| *name == self.here || lock(&self.hosts).iter().any(|host| host.name == *name);
         let name = Some(Name::fit(label)).filter(|name| !taken(name)).unwrap_or_else(|| Name::fit(&format!("{} {label}", machine.get(..4).unwrap_or("Rex"))));
-        let host = Host { label: label.to_owned(), name, socket: socket(machine), link: Mutex::default() };
+        let host = Host { label: label.to_owned(), name, socket: socket(machine), link: Mutex::default(), gone: AtomicBool::new(false) };
         Some(Arc::new(host))
+    }
+
+    fn add(&mut self, label: &str, machine: &str) {
+        let Some(host) = self.new_one(label, machine) else { return };
+        lock(&self.hosts).push(Arc::clone(&host));
+        self.bell.send(()).unwrap_or_default();
+        let (tunnels, bell) = (self.tunnels.clone(), self.bell.clone());
+        thread::spawn(move || host.stay(&tunnels, &bell));
+    }
+
+    /// Goes to the machines of last time without asking Rex about them first.
+    fn remember(&mut self) {
+        let text = std::fs::read_to_string(folder().join(MACHINES)).unwrap_or_default();
+        let last: Value = serde_json::from_str(&text).unwrap_or_default();
+        self.machines.extend(last["here"].as_str().map(str::to_owned));
+        for one in last["others"].as_array().into_iter().flatten() {
+            if let (Some(label), Some(machine)) = (one["label"].as_str(), one["id"].as_str()) {
+                self.add(label, machine);
+            }
+        }
+    }
+
+    /// In Rex's own order, so a machine with several names always goes by the first.
+    fn note(&self, here: Option<&str>, labels: &[String]) {
+        let others: Vec<Value> = labels.iter().filter_map(|label| Some(json!({"label": label, "id": self.known.get(label)?}))).collect();
+        let text = json!({"here": here, "others": others}).to_string();
+        if std::fs::read_to_string(folder().join(MACHINES)).is_ok_and(|old| old == text) {
+            return;
+        }
+        // Without it, the next start is only slower.
+        let _ = open(MACHINES, |options| options.write(true).truncate(true)).and_then(|mut file| std::io::Write::write_all(&mut file, text.as_bytes()));
     }
 
     fn look(&mut self) -> Option<()> {
         let id = |status: &Value| status["host_id"].as_str().map(str::to_owned);
         // Without Rex on this machine, the others can still be seen.
-        self.machines.extend(Rex::Server.ask().as_ref().and_then(id));
-        let answer = Rex::Hosts.ask()?;
-        for label in answer["hosts"].as_array()?.iter().filter_map(|host| host["host"]["label"].as_str()) {
-            if self.labels.contains(label) {
-                continue;
-            }
-            // One that is off is asked again next time.
-            let Some(machine) = Rex::Server.ask_on(label).as_ref().and_then(id) else { continue };
-            if let Some(host) = self.new_one(label, &machine) {
-                lock(&self.hosts).push(Arc::clone(&host));
-                let tunnels = self.tunnels.clone();
-                thread::spawn(move || host.stay(&tunnels));
-            }
+        let here = Rex::Server.ask().as_ref().and_then(id);
+        self.machines.extend(here.clone());
+        let labels = labels()?;
+        self.forget(&labels);
+        let new: Vec<&String> = labels.iter().filter(|label| !self.labels.contains(*label)).collect();
+        // All at once, because one that is off takes long. It is asked again next time.
+        let found: Vec<(String, String)> = thread::scope(|scope| {
+            let asked: Vec<_> =
+                new.into_iter().map(|label| scope.spawn(move || Some((label.clone(), Rex::Server.ask_on(label).as_ref().and_then(id)?)))).collect();
+            asked.into_iter().filter_map(|one| one.join().ok().flatten()).collect()
+        });
+        for (label, machine) in found {
+            self.add(&label, &machine);
         }
+        self.note(here.as_deref(), &labels);
         Some(())
+    }
+
+    /// Lets go of the machines that were taken out of Rex.
+    fn forget(&mut self, labels: &[String]) {
+        lock(&self.hosts).retain(|host| {
+            let stays = labels.contains(&host.label);
+            if !stays {
+                host.gone.store(true, Ordering::Relaxed);
+                if let Some(stream) = &lock(&host.link).stream {
+                    // Ends the wait for its next word. When that fails, the word itself does.
+                    let _ = stream.shutdown(std::net::Shutdown::Both);
+                }
+                if let Some(machine) = self.known.get(&host.label) {
+                    self.machines.remove(machine);
+                }
+            }
+            stays
+        });
+        // Another name of a machine that went is looked at again.
+        self.known.retain(|label, machine| labels.contains(label) && self.machines.contains(machine));
+        self.labels.retain(|label| self.known.contains_key(label));
     }
 }
 
@@ -253,7 +350,7 @@ impl Finder {
 fn find(label: &str) -> Option<Host> {
     let status = Rex::Server.ask_on(label)?;
     let machine = status["host_id"].as_str()?;
-    Some(Host { label: label.to_owned(), name: Name::fit(label), socket: socket(machine), link: Mutex::default() })
+    Some(Host { label: label.to_owned(), name: Name::fit(label), socket: socket(machine), link: Mutex::default(), gone: AtomicBool::new(false) })
 }
 
 /// What Rex calls the others. `None` when it can't be asked, which is not the same as none.
@@ -323,29 +420,27 @@ pub struct Fleet {
     hosts: Arc<Mutex<Vec<Arc<Host>>>>,
     /// `None` is this machine.
     shown: Arc<Mutex<Option<Name>>>,
-    /// Whether Rex could be asked for the others. `None` before the first try is over.
-    asked: Arc<Mutex<Option<bool>>>,
     tunnels: Listeners,
 }
 
 impl Fleet {
     /// Starts to look for the other machines.
     #[must_use]
-    pub fn new(collector: &Collector) -> Self {
+    pub fn new(collector: &Collector, bell: Bell) -> Self {
         let fleet = Self {
             here: Name::fit(&crate::collect::machine_name()),
             latest: collector.latest(),
             hosts: Arc::default(),
             shown: Arc::default(),
-            asked: Arc::default(),
             tunnels: Listeners::default(),
         };
-        let (hosts, tunnels, here, asked) = (Arc::clone(&fleet.hosts), fleet.tunnels.clone(), fleet.here.clone(), Arc::clone(&fleet.asked));
+        let (hosts, tunnels, here) = (Arc::clone(&fleet.hosts), fleet.tunnels.clone(), fleet.here.clone());
         thread::spawn(move || {
-            let mut finder = Finder { hosts, tunnels, here, labels: BTreeSet::new(), machines: BTreeSet::new() };
+            let mut finder = Finder { hosts, tunnels, here, labels: BTreeSet::new(), machines: BTreeSet::new(), known: BTreeMap::new(), bell };
+            finder.remember();
             loop {
-                let answered = finder.look().is_some();
-                *lock(&asked) = Some(answered);
+                // Without an answer, the machines we know stay.
+                let _ = finder.look();
                 thread::sleep(LOOK_AGAIN);
             }
         });
@@ -358,27 +453,22 @@ impl Fleet {
         self.tunnels.clone()
     }
 
-    /// Every machine that ever answered, this one first.
-    fn all(&self, here: Facts) -> Vec<(Name, Facts)> {
-        let hosts = lock(&self.hosts).clone();
-        let others = hosts.iter().filter_map(|host| Some((host.name.clone(), host.facts()?)));
-        std::iter::once((self.here.clone(), here)).chain(others).collect()
-    }
-
     /// The facts of the machine on screen, and how the others are.
     #[must_use]
     pub fn facts(&self, here: Facts) -> Facts {
-        let mut all = self.all(here);
+        let hosts = lock(&self.hosts).clone();
         let shown = lock(&self.shown).clone();
-        let at = shown.and_then(|shown| all.iter().position(|(name, _)| *name == shown)).unwrap_or(0);
-        let silent: Vec<Name> = lock(&self.hosts).iter().map(|host| host.name.clone()).filter(|name| all.iter().all(|(known, _)| known != name)).collect();
-        let rest = match *lock(&self.asked) {
-            None => Rest::Looking,
-            Some(false) if silent.is_empty() && all.len() == 1 => Rest::Unknown,
-            Some(_) => Rest::Silent(silent),
+        let chosen = hosts.iter().enumerate().find(|(_, host)| shown.as_ref() == Some(&host.name)).and_then(|(at, host)| Some((at, host.facts()?)));
+        let at = chosen.as_ref().map(|(at, _)| *at);
+        let line = |host: &Arc<Host>| {
+            let name = host.name.clone();
+            host.facts().map_or_else(|| Other { name: name.clone(), state: host.state() }, |facts| facts.as_other(name.clone()))
         };
-        let (name, facts) = all.remove(at);
-        facts.among(name, at, all.into_iter().map(|(name, facts)| facts.as_other(name)).collect(), rest)
+        let others = hosts.iter().enumerate().filter(|(n, _)| Some(*n) != at).map(|(_, host)| line(host));
+        match chosen {
+            Some((at, facts)) => facts.among(hosts[at].name.clone(), at + 1, std::iter::once(here.as_other(self.here.clone())).chain(others).collect()),
+            None => here.among(self.here.clone(), 0, others.collect()),
+        }
     }
 
     /// Does what the owner asked for while looking at this machine. Nothing to say means there is something else to see.
@@ -386,10 +476,6 @@ impl Fleet {
     pub fn answer(&self, ask: &Ask, machine: &Name) -> Option<Reply> {
         let say = |note| Some(Reply { note, copy: None });
         let hosts = lock(&self.hosts).clone();
-        if let Ask::Machine(name) = ask {
-            *lock(&self.shown) = Some(name.clone());
-            return None;
-        }
         if matches!(ask, Ask::NextMachine | Ask::PreviousMachine) {
             let names: Vec<&Name> = std::iter::once(&self.here).chain(hosts.iter().filter(|host| host.facts().is_some()).map(|host| &host.name)).collect();
             if names.len() < 2 {
@@ -419,17 +505,22 @@ mod tests {
     use crate::sample;
 
     fn host(label: &str) -> Arc<Host> {
-        Arc::new(Host { label: label.into(), name: Name::fit(label), socket: "".into(), link: Mutex::default() })
+        Arc::new(Host { label: label.into(), name: Name::fit(label), socket: "".into(), link: Mutex::default(), gone: AtomicBool::new(false) })
     }
 
     fn fleet(hosts: Vec<Arc<Host>>) -> Fleet {
-        Fleet {
-            here: Name::fit("desk"),
-            latest: Latest::default(),
-            hosts: Arc::new(Mutex::new(hosts)),
-            shown: Arc::default(),
-            asked: Arc::default(),
+        Fleet { here: Name::fit("desk"), latest: Latest::default(), hosts: Arc::new(Mutex::new(hosts)), shown: Arc::default(), tunnels: Listeners::default() }
+    }
+
+    fn finder(machines: &[&str]) -> Finder {
+        Finder {
+            hosts: Arc::default(),
             tunnels: Listeners::default(),
+            here: Name::fit("desk"),
+            labels: BTreeSet::new(),
+            machines: machines.iter().map(|id| (*id).to_owned()).collect(),
+            known: BTreeMap::new(),
+            bell: mpsc::channel().0,
         }
     }
 
@@ -461,25 +552,36 @@ mod tests {
     }
 
     #[test]
-    fn a_chosen_machine_is_shown_and_silent_ones_are_counted() {
-        let (near, far, off) = (host("near"), host("far"), host("off"));
-        let fleet = fleet(vec![Arc::clone(&near), Arc::clone(&far), off]);
-        let name = |facts: &Facts| facts.name().as_str().to_owned();
-        near.hear(&line(&sample::facts()));
-        far.hear(&line(&sample::facts()));
-        assert_eq!(fleet.answer(&Ask::Machine(Name::fit("far")), &Name::fit("desk")), None);
-        assert_eq!(name(&fleet.facts(sample::facts())), "far");
-        assert_eq!(fleet.answer(&Ask::Machine(Name::fit("desk")), &Name::fit("far")), None);
-        assert_eq!(name(&fleet.facts(sample::facts())), "desk");
-        let screen = || {
-            let mut view = look::View::default();
-            let facts = fleet.facts(sample::facts());
-            view.press(look::Key::Char('m'), &facts);
-            view.draw(&facts, 80, 24).text()
+    fn every_machine_keeps_its_line() {
+        let (near, far) = (host("near"), host("far"));
+        let fleet = fleet(vec![Arc::clone(&near), Arc::clone(&far)]);
+        let lines = || {
+            let text = look::View::default().draw(&fleet.facts(sample::facts()), 80, 24).text();
+            text.lines().skip(1).take(3).map(|line| line.trim().to_owned()).collect::<Vec<_>>()
         };
-        assert!(screen().contains("Looking for your other machines"));
-        *lock(&fleet.asked) = Some(true);
-        assert!(screen().contains("No answer from rextop on off"), "{}", screen());
+        let before = lines();
+        assert!(before[0].starts_with("▌ desk") && before[1].starts_with("near") && before[2].starts_with("far"), "{before:?}");
+        assert!(before[1].ends_with("connecting"), "{before:?}");
+        far.hear(&line(&sample::facts()));
+        lock(&near.link).way = Way::Off;
+        let after = lines();
+        assert!(after[1].ends_with("off") && after[2].starts_with("far") && after[2].contains("GB free"), "{after:?}");
+        assert_eq!(fleet.answer(&Ask::NextMachine, &Name::fit("desk")), None);
+        let chosen = lines();
+        assert!(chosen[0].starts_with("desk") && chosen[2].starts_with("▌ far"), "{chosen:?}");
+    }
+
+    #[test]
+    fn a_machine_taken_out_of_rex_goes_and_can_come_back() {
+        let mut finder = finder(&[]);
+        for (label, id) in [("far", "a"), ("near", "b"), ("far too", "a")] {
+            if let Some(host) = finder.new_one(label, id) {
+                lock(&finder.hosts).push(host);
+            }
+        }
+        finder.forget(&["near".to_owned(), "far too".to_owned()]);
+        assert_eq!(lock(&finder.hosts).iter().map(|host| host.label.clone()).collect::<Vec<_>>(), ["near"]);
+        assert!(finder.new_one("far too", "a").is_some(), "its other name still leads there");
     }
 
     #[test]
@@ -574,13 +676,7 @@ mod tests {
 
     #[test]
     fn one_machine_with_two_names_is_there_once() {
-        let mut finder = Finder {
-            hosts: Arc::default(),
-            tunnels: Listeners::default(),
-            here: Name::fit("desk"),
-            labels: BTreeSet::new(),
-            machines: BTreeSet::from(["me".to_owned()]),
-        };
+        let mut finder = finder(&["me"]);
         assert!(finder.new_one("my own name", "me").is_none());
         assert!(finder.new_one("far", "aaaa-1").is_some());
         assert!(finder.new_one("far too", "aaaa-1").is_none());

@@ -12,11 +12,11 @@ use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 
-use crate::facts::{Case, Facts, Health, Id, Item, Memory};
+use crate::facts::{Case, Facts, Health, Id, Item, Memory, State};
 use crate::keys::{Key, View};
 use crate::paint::{Picture, Theme, Tone};
-use crate::run::{Newest, News, Open, drive};
-use crate::sample_for_tests::facts;
+use crate::run::{Newest, News, drive};
+use crate::sample_for_tests::{MACHINES, facts, machine};
 use crate::words::BANNED;
 use crate::{Agent, Ask, Fact, Name, Scope, Why, words};
 
@@ -31,20 +31,7 @@ fn every_picture(facts: &Facts, mut check: impl FnMut(&Picture, usize, usize, &s
     for _ in 0..26 {
         keys.extend([Key::Down, Key::Space, Key::Enter, Key::Space, Key::Char('g'), Key::Char('c'), Key::Esc]);
     }
-    keys.extend([
-        Key::Char('m'),
-        Key::Down,
-        Key::Up,
-        Key::Enter,
-        Key::Char('m'),
-        Key::Down,
-        Key::Enter,
-        Key::Char('h'),
-        Key::Esc,
-        Key::Char('c'),
-        Key::Char('x'),
-        Key::Char('1'),
-    ]);
+    keys.extend([Key::Char('h'), Key::Esc, Key::Char('c'), Key::Char('x'), Key::Char('1')]);
     for (width, height) in SIZES {
         let mut view = View::default();
         check(&view.draw(facts, width, height), width, height, "start");
@@ -102,8 +89,8 @@ fn no_boxes_no_dividers_no_checkboxes() {
 #[test]
 fn a_line_has_one_color_plus_the_green_mark() {
     every_picture(&facts(), |picture, width, height, step| {
-        // The bar of all memory has every color, and the header names other machines.
-        for (n, line) in picture.0.iter().enumerate().filter(|(n, line)| *n != 1 && !line.0.iter().any(|part| part.text.contains('█'))) {
+        // The bar of all memory has every color.
+        for (n, line) in picture.0.iter().enumerate().filter(|(_, line)| !line.0.iter().any(|part| part.text.contains('█'))) {
             // On a wide screen the left and right halves are read separately.
             let split = if width >= 120 { 82 } else { width };
             let (mut at, mut tones) = (0, [vec![], vec![]]);
@@ -141,7 +128,7 @@ fn color_is_never_the_only_sign() {
     for (facts, word) in in_every_health().zip(["free", "Tight", "Low", "Last seen 2h ago"]) {
         assert!(view.draw(&facts, 80, 24).text().contains(word), "{word}");
         let mut other = self::facts();
-        other.machine.others[0].memory = facts.machine.memory;
+        other.machine.others[0].state = State::Seen { memory: facts.machine.memory, finished_mb: 0 };
         assert!(view.draw(&other, 80, 24).text().contains(word), "other machine: {word}");
     }
 }
@@ -150,44 +137,72 @@ fn color_is_never_the_only_sign() {
 fn an_old_reading_makes_no_claims() {
     let old = in_every_health().last().expect("old");
     every_picture(&old, |picture, width, height, step| {
-        if picture.text().contains("  Machines\n") {
-            return; // The others are fine. `machines_show_what_they_hold_and_nothing_old` looks at this page.
-        }
         if picture.text().contains("History") || (width >= 120 && picture.text().contains("Free memory")) {
             return; // History is about the past and says so.
         }
         for claim in ["GB", "MB", "%", "Likely", "Claude"] {
-            assert!(!picture.text().contains(claim), "{claim} at {width}x{height} {step}");
+            // The other machines are fine and may say so on their own lines.
+            let text: String = picture.text().lines().filter(|line| !line.starts_with("  studio")).collect();
+            assert!(!text.contains(claim), "{claim} at {width}x{height} {step}");
         }
-        assert!(!picture.0[3].0.iter().any(|part| matches!(part.tone, Tone::Done | Tone::Unsure | Tone::Used)), "the bar has colors");
+        let bar = picture.0.iter().filter(|line| line.0.iter().any(|part| part.text.contains('█'))).flat_map(|line| &line.0);
+        assert!(!bar.into_iter().any(|part| part.text.contains('█') && matches!(part.tone, Tone::Done | Tone::Unsure | Tone::Used)), "the bar has colors");
     });
 }
 
 #[test]
-fn machines_show_what_they_hold_and_nothing_old() {
-    for (width, height) in SIZES {
-        let old = in_every_health().last().expect("old");
-        let text = at(&old, width, height, &[Key::Char('m')]).1.text();
-        let own = text.lines().skip_while(|line| !line.contains("atlas")).take(3).collect::<String>();
-        assert!(own.contains("Last seen 2h ago") && !own.contains("GB") && !own.contains("finished"), "{own}");
-        assert!(text.contains("studio") && text.contains("41 GB free"), "{text}");
+fn any_number_of_machines_leaves_room_for_the_list() {
+    let mut facts = facts();
+    let one = facts.machine.others[0].clone();
+    facts.machine.others = (0..12).map(|n| crate::Other { name: Name::fit(&format!("box {n}")), ..one.clone() }).collect();
+    for place in 0..13 {
+        facts.place = place;
+        for (width, height) in SIZES {
+            let text = at(&facts, width, height, &[]).1.text();
+            assert!(text.lines().any(|line| line.starts_with('▌') && line.contains("atlas")), "{width}x{height}\n{text}");
+            let named = (0..12).filter(|n| text.contains(&format!("box {n} "))).count();
+            let hidden = if width < 60 { format!("+{}", 12 - named) } else { format!("{} more", 12 - named) };
+            assert!(named == 12 || text.contains(&hidden), "{width}x{height} {hidden}\n{text}");
+            assert!(text.contains("Old screenshots"), "{width}x{height}\n{text}");
+        }
     }
 }
 
 #[test]
-fn any_number_of_machines_can_be_reached() {
-    let mut facts = facts();
-    let one = facts.machine.others[0].clone();
-    facts.machine.others = (0..12).map(|n| crate::Other { name: Name::fit(&format!("box {n}")), ..one.clone() }).collect();
-    for (width, height) in SIZES {
-        let (mut view, _) = at(&facts, width, height, &[Key::Char('m')]);
-        for n in 0..12 {
-            view.press(Key::Down, &facts);
-            let text = view.draw(&facts, width, height).text();
-            assert!(text.lines().any(|line| line.starts_with('▌') && line.contains(&format!("box {n}"))), "{width}x{height}\n{text}");
+fn a_machine_stays_on_its_line_whichever_is_on_screen() {
+    let line = |shown: usize, name: &str| {
+        let text = View::default().draw(&machine(shown), 80, 24).text();
+        text.lines().position(|line| line.trim_start_matches(['▌', ' ']).starts_with(name))
+    };
+    for name in ["atlas", "studio", "harbor", "attic"] {
+        for shown in 1..MACHINES {
+            assert_eq!(line(shown, name), line(0, name), "{name}");
         }
-        assert_eq!(view.press(Key::Enter, &facts), Some(Ask::Machine(Name::fit("box 11"))));
     }
+}
+
+#[test]
+fn one_machine_looks_as_it_always_did() {
+    let mut facts = facts();
+    facts.machine.others.clear();
+    let text = at(&facts, 80, 24, &[]).1.text();
+    assert_eq!(text.lines().nth(1).map(str::trim_end), Some("  atlas  ● 30 GB free of 62.5"));
+    assert!(!text.contains("tab machine"), "no key for other machines");
+}
+
+#[test]
+fn memory_that_trembles_does_not_move_the_screen() {
+    let last = facts();
+    let after = |free_mb: u64| {
+        let mut new = facts();
+        new.machine.memory.free_mb = free_mb;
+        new.machine.others[0].state = State::Seen { memory: Memory { total_mb: 48_000, free_mb: 20_600, waiting: false, minutes_old: 0 }, finished_mb: 1200 };
+        new.calm(&last);
+        new
+    };
+    assert_eq!(after(29_400), last);
+    assert_eq!(after(28_000).machine.memory.free_mb, 28_000);
+    assert_eq!(after(2000).machine.memory.health(), Health::Low);
 }
 
 #[test]
@@ -473,7 +488,7 @@ fn painted_exactly_as_approved() {
 /// Keys that come faster than the other machine.
 #[test]
 fn no_key_reaches_the_machine_that_was_left() {
-    for (open, switch) in [(Open::Machine, vec![Key::Next]), (Open::Machine, vec![Key::Previous]), (Open::Machines, vec![Key::Down, Key::Enter])] {
+    for switch in [[Key::Next], [Key::Previous]] {
         let (send, news) = channel();
         let (asks, asked) = channel();
         let newest = Newest::default();
@@ -503,7 +518,7 @@ fn no_key_reaches_the_machine_that_was_left() {
             press(&[Key::Char('c'), Key::Char('1'), Key::Char('q')]);
         });
         let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("terminal");
-        drive(&mut terminal, Theme::Dark, &news, &newest, &asks, open, |_| Ok(())).expect("drew");
+        drive(&mut terminal, Theme::Dark, &news, &newest, &asks, |_| Ok(())).expect("drew");
         typing.join().expect("typed");
         let asked: Vec<_> = asked.try_iter().collect();
         assert!(asked[0].0.switches() && asked[0].1.as_str() == "atlas", "{asked:?}");
@@ -539,7 +554,7 @@ fn fast_even_when_collecting_is_slow() {
     });
     let mut terminal = Terminal::new(TestBackend::new(200, 60)).expect("terminal");
     let (mut times, mut began) = (vec![], Instant::now());
-    let draws = drive(&mut terminal, Theme::Dark, &news, &newest, &asks, Open::Machine, |begin| {
+    let draws = drive(&mut terminal, Theme::Dark, &news, &newest, &asks, |begin| {
         if begin {
             began = Instant::now();
         } else {
@@ -591,7 +606,7 @@ fn exactly_the_approved_colors() {
 #[test]
 fn looks_exactly_as_approved() {
     use Key::{Char, Down, Enter, Space};
-    let pages: [(&str, usize, usize, &[Key]); 11] = [
+    let pages: [(&str, usize, usize, &[Key]); 9] = [
         ("main", 80, 24, &[]),
         ("main-phone", 45, 24, &[Space]),
         ("main-wide", 160, 45, &[Down, Space]),
@@ -599,8 +614,6 @@ fn looks_exactly_as_approved() {
         ("detail", 80, 24, &[Down, Enter]),
         ("clean-up-marked", 80, 24, &[Space, Down, Space, Char('c')]),
         ("clean-up-everything", 80, 24, &[Char('c')]),
-        ("machines", 80, 24, &[Char('m'), Down]),
-        ("machines-phone", 45, 24, &[Char('m')]),
         ("history", 80, 24, &[Char('h')]),
         ("history-phone", 45, 24, &[Char('h')]),
     ];

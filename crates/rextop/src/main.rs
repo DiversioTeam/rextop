@@ -1,9 +1,11 @@
 //! Shows what a machine holds in memory. It only looks.
 
 use std::process::ExitCode;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use look::{Open, Reply, words};
+use look::{Ask, Facts, Name, Reply, words};
 use rextop::collect::{Collector, Look, MEMORY_EVERY, machine_name};
 use rextop::{help, sample, status};
 
@@ -109,15 +111,27 @@ fn machines(json: bool) -> Result<String, Failure> {
     Ok(if json { format!("{:#}", status::machines(&all, answered)) } else { status::machines_text(&all, answered) })
 }
 
-fn open(first: Open) -> Result<(), Failure> {
+/// Reads this machine, but not again when the news is about another one.
+struct Reader(Collector, Option<Facts>);
+
+impl Reader {
+    fn read(&mut self, only_news: bool) -> Facts {
+        let facts = self.1.take().filter(|_| only_news).unwrap_or_else(|| self.0.collect());
+        self.1 = Some(facts.clone());
+        facts
+    }
+}
+
+fn open() -> Result<(), Failure> {
     needs_screen()?;
-    let mut collector = Collector::new()?;
-    let listeners = collector.listeners();
+    let collector = Collector::new()?;
+    let (listeners, bell) = (collector.listeners(), std::sync::mpsc::channel());
     #[cfg(unix)]
     let result = {
-        let fleet = rextop::fleet::Fleet::new(&collector);
+        let fleet = rextop::fleet::Fleet::new(&collector, bell.0.clone());
+        let mut reader = Reader(collector, None);
         let (tunnels, screen) = (fleet.tunnels(), fleet.clone());
-        let result = look::run(first, MEMORY_EVERY, move || screen.facts(collector.collect()), move |ask, machine| fleet.answer(&ask, &machine));
+        let result = look::run(MEMORY_EVERY, bell, move |only_news| screen.facts(reader.read(only_news)), move |ask, machine| fleet.answer(&ask, &machine));
         tunnels.end();
         result
     };
@@ -125,14 +139,15 @@ fn open(first: Open) -> Result<(), Failure> {
     #[cfg(not(unix))]
     let result = {
         let latest = collector.latest();
-        look::run(first, MEMORY_EVERY, move || collector.collect(), move |ask, _| Some(latest.answer(&ask).0))
+        let mut reader = Reader(collector, None);
+        look::run(MEMORY_EVERY, bell, move |only_news| reader.read(only_news), move |ask, _| Some(latest.answer(&ask).0))
     };
     listeners.end();
     Ok(result?)
 }
 
 fn run(words: &[String]) -> Result<(), Failure> {
-    let Some((first, rest)) = words.split_first() else { return open(Open::Machine) };
+    let Some((first, rest)) = words.split_first() else { return open() };
     let command = match first.as_str() {
         "--brief" => "brief",
         "--sample" => "sample",
@@ -152,12 +167,23 @@ fn run(words: &[String]) -> Result<(), Failure> {
     let text = match command {
         "status" => look_at(options.machine.as_deref(), if options.json { Look::Json } else { Look::Text })?,
         "brief" => look_at(options.machine.as_deref(), Look::Brief)?,
-        "machines" if !options.json && look::has_screen() => return open(Open::Machines),
+        "machines" if !options.json && look::has_screen() => return open(),
         "machines" => machines(options.json)?,
         "sample" => {
             needs_screen()?;
-            let reply = |_, _| Some(Reply { note: words!(Fact, "This is sample data, so nothing happens"), copy: None });
-            return Ok(look::run(Open::Machine, Duration::from_secs(3600), sample::facts, reply)?);
+            let at = Arc::new(AtomicUsize::new(0));
+            let shown = Arc::clone(&at);
+            let answer = move |ask: Ask, _: Name| {
+                let step = match ask {
+                    Ask::NextMachine => 1,
+                    Ask::PreviousMachine => sample::MACHINES - 1,
+                    _ => return Some(Reply { note: words!(Fact, "This is sample data, so nothing happens"), copy: None }),
+                };
+                at.fetch_add(step, Ordering::Relaxed);
+                None
+            };
+            let collect = move |_| sample::machine(shown.load(Ordering::Relaxed));
+            return Ok(look::run(Duration::from_secs(3600), std::sync::mpsc::channel(), collect, answer)?);
         }
         "manual" => help::manual(),
         "skill" => help::skill(),

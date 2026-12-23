@@ -225,6 +225,13 @@ pub struct Memory {
 }
 
 impl Memory {
+    fn calm(&mut self, last: Self) {
+        let slack = if last.free_mb >= 10_000 { 750 } else { last.free_mb / 20 };
+        if self.health() == last.health() && self.total_mb == last.total_mb && self.free_mb.abs_diff(last.free_mb) <= slack {
+            self.free_mb = last.free_mb;
+        }
+    }
+
     pub(crate) const fn health(&self) -> Health {
         if self.minutes_old >= 2 {
             Health::LastSeen(self.minutes_old)
@@ -238,38 +245,31 @@ impl Memory {
     }
 }
 
-/// Another machine, as much of it as the list of machines shows.
+/// Another machine, as much of it as fits on its line.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Other {
-    pub(crate) name: Name,
-    pub(crate) memory: Memory,
-    /// What it holds, by verdict.
-    pub(crate) holds: [u64; 3],
+    /// Its name.
+    pub name: Name,
+    /// How it is.
+    pub state: State,
 }
 
-impl Other {
-    /// `holds` is what is likely finished, what nobody can tell about, and what is in use.
-    #[must_use]
-    pub const fn new(name: Name, memory: Memory, holds: [u64; 3]) -> Self {
-        Self { name, memory, holds }
-    }
-}
-
-/// What is known about the machines that aren't listed.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Rest {
-    /// We are still looking.
-    Looking,
-    /// Rex can't be asked.
-    Unknown,
-    /// These are on, but rextop hasn't answered there.
-    Silent(Vec<Name>),
-}
-
-impl Default for Rest {
-    fn default() -> Self {
-        Self::Silent(vec![])
-    }
+/// How another machine is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum State {
+    /// It answers, or did a while ago.
+    Seen {
+        /// Its memory.
+        memory: Memory,
+        /// What is likely finished there.
+        finished_mb: u64,
+    },
+    /// On its way.
+    Connecting,
+    /// Rex is there, but rextop doesn't answer.
+    Silent,
+    /// Rex doesn't answer either.
+    Off,
 }
 
 /// The machine on screen.
@@ -307,8 +307,6 @@ pub struct Facts {
     /// Where this machine stands among the others. Only the rextop with the screen knows, so it isn't sent.
     #[serde(skip)]
     pub(crate) place: usize,
-    #[serde(skip)]
-    pub(crate) rest: Rest,
 }
 
 impl Facts {
@@ -350,24 +348,44 @@ impl Facts {
 
     /// The same facts as one of several machines, with the name the owner knows it by.
     #[must_use]
-    pub fn among(mut self, name: Name, place: usize, others: Vec<Other>, rest: Rest) -> Self {
-        (self.machine.name, self.machine.others, self.place, self.rest) = (name, others, place, rest);
+    pub fn among(mut self, name: Name, place: usize, others: Vec<Other>) -> Self {
+        (self.machine.name, self.machine.others, self.place) = (name, others, place);
         self
     }
 
-    /// The short form, for the list of machines.
+    /// The short form, for its line among the machines.
     #[must_use]
     pub fn as_other(&self, name: Name) -> Other {
-        let sum = |verdict| self.items.iter().filter(|item| item.case.verdict == verdict).map(|item| item.mb).sum();
-        let holds = [Verdict::LikelyFinished, Verdict::CantTell, Verdict::InUse].map(sum);
-        Other { name, memory: self.machine.memory, holds }
+        Other { name, state: State::Seen { memory: self.machine.memory, finished_mb: self.sum(Verdict::LikelyFinished) } }
     }
 
-    /// Every machine, in an order that doesn't depend on which one is on screen. The first is the one the owner sits at.
+    pub(crate) fn sum(&self, verdict: Verdict) -> u64 {
+        self.items.iter().filter(|item| item.case.verdict == verdict).map(|item| item.mb).sum()
+    }
+
+    /// Every machine, in an order that doesn't depend on which one is on screen.
     pub(crate) fn machines(&self) -> Vec<Other> {
         let mut all = self.machine.others.clone();
         all.insert(self.place.min(all.len()), self.as_other(self.machine.name.clone()));
         all
+    }
+
+    /// Keeps the numbers of the last reading where memory only trembled, so the screen is still until something happens.
+    pub(crate) fn calm(&mut self, last: &Self) {
+        for old in last.machines() {
+            let State::Seen { memory: old_memory, .. } = old.state else { continue };
+            let new = if old.name == self.machine.name {
+                Some(&mut self.machine.memory)
+            } else {
+                self.machine.others.iter_mut().find(|other| other.name == old.name).and_then(|other| match &mut other.state {
+                    State::Seen { memory, .. } => Some(memory),
+                    _ => None,
+                })
+            };
+            if let Some(new) = new {
+                new.calm(old_memory);
+            }
+        }
     }
 
     /// Everything that isn't a group.
@@ -385,7 +403,7 @@ impl Facts {
     #[must_use]
     pub fn new(machine: Machine, mut items: Vec<Item>, history: History) -> Self {
         items.sort_by_key(|item| (item.case.verdict, std::cmp::Reverse(item.mb)));
-        Self { machine, items, history, place: 0, rest: Rest::default() }
+        Self { machine, items, history, place: 0 }
     }
 }
 

@@ -16,8 +16,8 @@ use ratatui::crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdat
 use serde::{Deserialize, Serialize};
 use terminal_colorsaurus::{QueryOptions, ThemeMode, theme_mode};
 
-use crate::facts::Facts;
-use crate::keys::{Ask, Key, Page, View};
+use crate::facts::{Facts, State};
+use crate::keys::{Ask, Key, View};
 use crate::paint::Theme;
 use crate::screens::first_look;
 use crate::words::{Fact, Name};
@@ -54,15 +54,6 @@ pub fn complain(text: &str) -> io::Result<()> {
 #[must_use]
 pub fn has_screen() -> bool {
     io::stdin().is_terminal() && io::stdout().is_terminal()
-}
-
-/// Where the screen starts.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Open {
-    /// What this machine holds.
-    Machine,
-    /// The list of machines.
-    Machines,
 }
 
 /// Everything that can wake the screen.
@@ -140,15 +131,17 @@ struct Received {
 
 impl Received {
     fn now(facts: &Facts) -> Self {
-        let others = facts.machine.others.iter().map(|other| other.memory.minutes_old);
+        let others = facts.machine.others.iter().map(|other| if let State::Seen { memory, .. } = other.state { memory.minutes_old } else { 0 });
         Self { at: SystemTime::now(), ages: std::iter::once(facts.machine.memory.minutes_old).chain(others).collect() }
     }
 
     fn grow_old(&self, facts: &mut Facts) -> bool {
         let passed = self.at.elapsed().map_or(0, |age| age.as_secs() / 60);
-        let all = std::iter::once(&mut facts.machine.memory).chain(facts.machine.others.iter_mut().map(|other| &mut other.memory));
+        let others = facts.machine.others.iter_mut().map(|other| if let State::Seen { memory, .. } = &mut other.state { Some(memory) } else { None });
+        let all = std::iter::once(Some(&mut facts.machine.memory)).chain(others);
         let mut changed = false;
         for (memory, then) in all.zip(&self.ages) {
+            let Some(memory) = memory else { continue };
             let minutes = then.saturating_add(passed);
             if minutes >= 2 && memory.minutes_old != minutes {
                 (memory.minutes_old, changed) = (minutes, true);
@@ -168,7 +161,6 @@ pub(crate) fn drive<B: Backend>(
     news: &Receiver<News>,
     newest: &Newest,
     asks: &Sender<(Ask, Name)>,
-    open: Open,
     mut around: impl FnMut(bool) -> io::Result<()>,
 ) -> io::Result<usize>
 where
@@ -230,7 +222,10 @@ where
                 }
                 News::Resized => dirty = true,
                 News::Facts => {
-                    let Some(new) = newest.lock().unwrap_or_else(PoisonError::into_inner).take() else { continue };
+                    let Some(mut new) = newest.lock().unwrap_or_else(PoisonError::into_inner).take() else { continue };
+                    if let Some(facts) = &facts {
+                        new.calm(facts);
+                    }
                     received = Received::now(&new);
                     if facts.as_ref() != Some(&new) {
                         if last_key.elapsed() > SETTLE {
@@ -238,12 +233,6 @@ where
                         }
                         if on(facts.as_deref()) != on(Some(&new)) {
                             switching = None;
-                            if view.page == Page::Machines {
-                                view.go_to_list();
-                            }
-                        }
-                        if facts.is_none() && open == Open::Machines {
-                            views.entry(on(Some(&new))).or_default().page = Page::Machines;
                         }
                         facts = Some(new);
                         dirty = true;
@@ -268,35 +257,42 @@ where
 
 /// Shows the screens until the owner quits.
 ///
+/// The app rings `bell` when it has facts from elsewhere. `collect` then gets `true` and doesn't have to read again.
 /// `collect` and `answer` run in the background and may take as long as they need. `pause` is the rest between two
 /// collections. `answer` gets what the owner asked for and the machine on screen. Without a reply, it shows new facts at once.
 ///
 /// # Errors
 /// When the terminal can't be read or drawn.
 pub fn run(
-    open: Open,
     pause: Duration,
-    mut collect: impl FnMut() -> Facts + Send + 'static,
+    (hurry, hurried): (Sender<()>, Receiver<()>),
+    mut collect: impl FnMut(bool) -> Facts + Send + 'static,
     answer: impl Fn(Ask, Name) -> Option<Reply> + Send + Sync + 'static,
 ) -> io::Result<()> {
     let theme = theme(std::env::var_os("NO_COLOR").as_deref());
     let mut terminal = ratatui::try_init().inspect_err(|_| ratatui::restore())?;
     let (send, news) = channel();
     let (asks, asked) = channel::<(Ask, Name)>();
-    let (hurry, hurried) = channel();
     let (keys, facts) = (send.clone(), send.clone());
     let newest = Newest::default();
     let slot = Arc::clone(&newest);
     thread::spawn(move || listen(&keys));
     thread::spawn(move || {
+        let (mut next, mut only_news) = (Instant::now() + pause, false);
         loop {
-            let new = Box::new(collect());
+            let new = Box::new(collect(only_news));
             let waiting = slot.lock().unwrap_or_else(PoisonError::into_inner).replace(new).is_some();
             if !waiting && facts.send(News::Facts).is_err() {
                 return;
             }
-            if hurried.recv_timeout(pause) == Err(RecvTimeoutError::Disconnected) {
-                return;
+            // However much news there is, this machine is read again in time.
+            let left = next.saturating_duration_since(Instant::now());
+            only_news = !left.is_zero() && hurried.recv_timeout(left).is_ok();
+            if only_news {
+                // Many rings are one.
+                hurried.try_iter().for_each(drop);
+            } else {
+                next = Instant::now() + pause;
             }
         }
     });
@@ -315,7 +311,7 @@ pub fn run(
     let whole_frames = |begin| {
         if begin { execute!(io::stdout(), BeginSynchronizedUpdate) } else { execute!(io::stdout(), EndSynchronizedUpdate).and_then(|()| io::stdout().flush()) }
     };
-    let result = drive(&mut terminal, theme, &news, &newest, &asks, open, whole_frames);
+    let result = drive(&mut terminal, theme, &news, &newest, &asks, whole_frames);
     ratatui::restore();
     result.map(|_| ())
 }
@@ -324,16 +320,20 @@ pub fn run(
 mod tests {
     use super::*;
 
+    fn others_age(facts: &Facts) -> u64 {
+        if let State::Seen { memory, .. } = facts.machine.others[0].state { memory.minutes_old } else { 0 }
+    }
+
     #[test]
     fn facts_grow_old_by_themselves() {
         let mut facts = crate::sample_for_tests::facts();
         let ago = |minutes: u64, ages: &[u64]| Received { at: SystemTime::now() - Duration::from_secs(minutes * 60), ages: ages.to_vec() };
         assert!(!Received::now(&facts).grow_old(&mut facts));
-        assert!(ago(45, &[0, 0]).grow_old(&mut facts));
-        assert_eq!((facts.machine.memory.minutes_old, facts.machine.others[0].memory.minutes_old), (45, 45), "the others grow old too");
+        assert!(ago(45, &[0, 0, 0]).grow_old(&mut facts));
+        assert_eq!((facts.machine.memory.minutes_old, others_age(&facts)), (45, 45), "the others grow old too");
         for (old_then, nap, now) in [(120, 5, 125), (1, 1, 2)] {
             facts.machine.memory.minutes_old = old_then;
-            assert!(ago(nap, &[old_then, 0]).grow_old(&mut facts));
+            assert!(ago(nap, &[old_then, 0, 0]).grow_old(&mut facts));
             assert_eq!(facts.machine.memory.minutes_old, now, "it was already old when it arrived");
         }
     }

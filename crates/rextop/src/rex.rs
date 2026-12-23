@@ -126,6 +126,17 @@ fn resume(tab: &mut Tab, block: &str) {
     agent.folder = text(&record, "cwd");
 }
 
+/// Asks everything about a tab that is new to us.
+fn learn(tab: &mut Tab, block: &str, nameless: bool) {
+    let status = Rex::Status(&tab.session, block).ask().unwrap_or_default();
+    tab.agent = list(&status, "records").find(|record| is_whole(&record["id"])).map(agent);
+    resume(tab, block);
+    // Only of agents: a shell can put its last command there, with a password in it.
+    if nameless && tab.agent.is_some() {
+        tab.label = Rex::Title(&tab.session, block).ask().map(|title| text(&title, "title")).unwrap_or_default();
+    }
+}
+
 /// Puts what was heard into the tabs. Returns the tabs with another agent than before, which resume differently.
 fn apply(tabs: &mut BTreeMap<String, Tab>, agents: BTreeMap<String, Option<Agent>>) -> Vec<String> {
     let mut changed = vec![];
@@ -172,7 +183,7 @@ impl Tabs {
         if everything {
             self.started = seconds(&Rex::Server.ask()?, "started_at");
         }
-        let mut found = BTreeMap::new();
+        let (mut found, mut fresh) = (BTreeMap::new(), vec![]);
         let sessions: Vec<String> = must(&Rex::Sessions.ask()?, "sessions")?.iter().map(|session| text(session, "session_id")).collect();
         self.listeners.change(|all| all.retain(|session, _| sessions.contains(session)))?;
         for session in sessions {
@@ -190,21 +201,32 @@ impl Tabs {
                     let new = known.is_none();
                     let mut tab = known.unwrap_or_default();
                     (tab.session, tab.window) = (session.clone(), text(window, "window_id"));
-                    if new {
-                        let status = Rex::Status(&session, &id).ask().unwrap_or_default();
-                        tab.agent = list(&status, "records").find(|record| is_whole(&record["id"])).map(agent);
-                        resume(&mut tab, &id);
-                    }
                     if !nameless {
                         tab.label = label;
-                    } else if new && tab.agent.is_some() {
-                        // Only of agents: a shell can put its last command there, with a password in it.
-                        tab.label = Rex::Title(&session, &id).ask().map(|title| text(&title, "title")).unwrap_or_default();
+                    }
+                    if new {
+                        fresh.push((id.clone(), nameless));
                     }
                     found.insert(id, tab);
                 }
             }
         }
+        // Each answer takes a moment, so several are asked at once.
+        let few = fresh.len().div_ceil(8).max(1);
+        let asked: Vec<(String, Tab)> = thread::scope(|scope| {
+            let tabs = &found;
+            let learn = |(id, nameless): &(String, bool)| {
+                let mut tab = tabs.get(id)?.clone();
+                learn(&mut tab, id, *nameless);
+                Some((id.clone(), tab))
+            };
+            let all: Vec<_> = fresh.chunks(few).map(|part| scope.spawn(move || part.iter().filter_map(learn).collect::<Vec<_>>())).collect();
+            all.into_iter().filter_map(|one| one.join().ok()).flatten().collect()
+        });
+        if start.elapsed() > PATIENCE {
+            return None;
+        }
+        found.extend(asked);
         self.tabs = found;
         self.layout_at = Some(Instant::now());
         if everything {

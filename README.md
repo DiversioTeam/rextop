@@ -4,19 +4,56 @@
 
 # rextop
 
-See what your coding agents left behind in memory, and what you can let go.
+Your agent can clean up after agents, if it knows what it is looking at. rextop tells it.
 
-![rextop with invented data](docs/demo.gif)
+![rextop going through three machines, with invented data](docs/demo.gif)
 
-Agents open browsers, start servers and fill the temporary folder. On a machine that
-never restarts, that adds up. rextop is for machines where agents run in
-[Rex](https://www.superlogical.com/rex). It shows
+Coding agents open browsers, start servers and fill the temporary folder, on every machine
+you give them. A process list says "Chrome, 9 GB". That leaves you two bad choices: kill it
+and hope, or leave it and run out of memory.
+
+rextop is for machines where agents run in [Rex](https://www.superlogical.com/rex). For
+everything that holds memory, it shows
 
 - **what is likely finished**, and why we think so
 - **what we can't tell**, and what is not known about it
 - **what is in use**
 
-Open an item to see what you would lose, and how to get it back.
+and for each one, what you would lose and how to get it back.
+
+## What that is worth
+
+A shared browser held 14 GB. rextop said "can't tell", so its owner pressed `c` and let
+Claude find out. Three minutes later:
+
+![An agent sorts the pages of a browser into finished, ask me and keep](docs/clean-up.gif)
+
+> I've changed nothing. **Closing the finished pages would free about 5.6 GB. Don't close the
+> whole browser: other agents are using it right now.**
+>
+> | Finished | Frees | Why it looks finished | What you'd lose |
+> | --- | --- | --- | --- |
+> | Notebook forecast-1 | 1.6 GB | Results are saved on this machine | Only the open page |
+> | Notebook forecast-3 | 0.7 GB | Stopped early, replaced by forecast-4 | Partial output, if any |
+> | A sign-in page | 0.7 GB | Open for 22 hours | Anything half-typed |
+> | *and four more* | 2.6 GB | | |
+>
+> | Ask me | Frees | What to know |
+> | --- | --- | --- |
+> | Notebook train | 0.3 GB | **Its trained model was lost before it was downloaded.** Another agent is working on the fix and may want this page |
+>
+> **Why it fills up:** the training script opens a new page for each run and never closes it.
+
+This is a real answer, shortened, with every name changed. Killing the browser would have
+freed more memory. It would also have interrupted the agents using it, and closed a page that
+one of them may need to fix a failed run.
+
+| | Killing the largest process | rextop and your agent |
+| --- | --- | --- |
+| What you know | a name and a size | what it belongs to, who uses it, what would be lost |
+| What goes | everything in it | only what you said yes to |
+| What stays | luck | work in progress, sign-ins, anything unclear |
+| Next week | it is full again | you know what keeps filling it |
 
 ## Let your agent set it up
 
@@ -41,18 +78,26 @@ It shows what coding agents left behind in memory.
 Don't stop, close or delete anything. Agents that are already open need a new session to see it.
 ```
 
-## Cleaning up
+## How a clean-up works
 
-rextop only looks. It never stops, closes or deletes anything.
+1. **Mark** what could go with `space`, or nothing to mean the whole machine.
+2. **Press `c`**, then choose Claude, Codex or Antigravity. It opens in a new Rex tab with a brief.
+3. **It checks.** Is the work saved? Is a question waiting for you? Does anything still use it?
+4. **It asks.** You get a short list: finished, ask me, keep. Nothing changes until you say yes.
 
-Mark what could go and press `c`. rextop opens Claude, Codex or Antigravity in a new
-Rex tab with a brief: what you marked, what is known about it and what must stay. The
-agent checks everything again and asks you before it changes anything. You can also
-copy the brief, or print it:
+rextop itself only looks. It never stops, closes or deletes anything. The brief is plain text,
+so any agent can use it. `rextop brief` prints it, and part of one looks like this:
 
-```sh
-rextop brief
+```text
+- Chrome (13982 MB, A browser that agents can use). Can't tell: largest page 1.4 GB
+  - May be needed: Agents can use this browser and its sign-ins
+  - Not known: Which pages are still needed
+  - Lost with it: What is open in it
+  - Get it back: Open it again
 ```
+
+It also says what never to do: no `pkill`, no wildcard deletes, no cleared cookies, and
+nothing closed that can't be resumed.
 
 ## For agents
 
@@ -69,15 +114,23 @@ status and limit. It is inside the program, so an agent needs nothing else.
 
 ## All your machines
 
-`rextop machines` shows every machine in `rex hosts` on one live screen, and `enter` opens
-one. In `rextop`, `m` opens the same list, and `tab` or the arrows go from one machine to
-the next. Everything works there as it does here: marks, evidence, history and the clean-up.
-The agent opens in a tab on that machine, and Rex shows you that tab here. For this, turn
-on Remote Control in the Rex app. Without it, rextop tells you where the tab is.
+```text
+▌ atlas    ● 30 GB free of 62.5        4.6 GB likely finished
+  studio   ● 21 GB free of 48.0        1.2 GB likely finished
+  harbor   ● Last seen 3h ago
+  attic    no rextop answers
+```
 
-Install the same version of rextop on each machine. There is nothing else to set up. It
-starts itself there through Rex while you look and ends a minute after you stop. A
-machine that stops answering shows when it was last seen, and nothing else.
+`rextop` shows every machine in `rex hosts` at the top. `tab` goes to the next one, and
+everything below follows. All of it works there as it does here: evidence, marks, history and
+the clean-up. An agent you start opens on that machine, and Rex shows you its tab here.
+
+- **Set-up:** install the same version of rextop on each machine. It starts itself there
+  through Rex while you look, and ends a minute after you stop.
+- **To see tabs from other machines here,** turn on Remote Control in the Rex app. Without it,
+  rextop tells you where the tab is.
+- **A machine that stops answering** shows when it was last seen, and nothing else. You can't
+  start a clean-up from old facts.
 
 ## Install
 
@@ -95,9 +148,8 @@ rextop
 | `space` | mark |
 | `enter` | open |
 | `c` | clean up |
-| `m` | all machines |
 | `h` | history |
-| `tab` | next machine |
+| `tab`, or left and right | another machine |
 | `q` | quit |
 
 ## Leave it open
@@ -109,7 +161,7 @@ agent starts, stops or waits.
 ## What it keeps
 
 Each machine keeps its own in `~/.local/state/rextop`, readable only by you:
-free memory and the largest items for 7 days, and the briefs you gave to agents. The
+free memory and the largest items for 7 days, the names of your other machines, and the briefs you gave to agents. The
 briefs hold names of tabs, folders and files, so an agent you start sees those too.
 When you look at another machine, Rex carries what is on screen between the two. It is
 not saved where you look.

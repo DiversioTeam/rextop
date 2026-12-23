@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::facts::{Facts, Health, Id, Item, Other, Verdict};
-use crate::words::{Fact, Name};
+use crate::facts::{Facts, Health, Id, Item, Verdict};
+use crate::words::Fact;
 
 /// Every key there is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,8 +69,6 @@ pub enum Ask {
     NextMachine,
     /// Show the one before.
     PreviousMachine,
-    /// Show this machine.
-    Machine(Name),
     /// Leave.
     Quit,
 }
@@ -80,7 +78,6 @@ pub(crate) enum Page {
     List,
     Detail,
     History,
-    Machines,
     /// The scope is fixed when the page opens. A refresh can shrink it, never widen it.
     CleanUp(Scope),
 }
@@ -130,8 +127,6 @@ pub struct View {
     pub(crate) marks: BTreeSet<Id>,
     pub(crate) note: Option<Fact>,
     pub(crate) roomy: bool,
-    /// The machine chosen in the list of machines. The one on screen until then.
-    pub(crate) machine: Option<Name>,
     /// A key was pressed. Before that there is no place to keep.
     pub(crate) touched: bool,
     order: BTreeMap<Id, usize>,
@@ -150,7 +145,6 @@ impl Default for View {
             marks: BTreeSet::new(),
             note: None,
             roomy: false,
-            machine: None,
             touched: false,
             order: BTreeMap::new(),
         }
@@ -170,7 +164,7 @@ pub(crate) fn of_group(facts: &Facts, verdict: Verdict) -> impl Iterator<Item = 
 impl Ask {
     /// What comes next is about another machine.
     pub(crate) const fn switches(&self) -> bool {
-        matches!(self, Self::NextMachine | Self::PreviousMachine | Self::Machine(_))
+        matches!(self, Self::NextMachine | Self::PreviousMachine)
     }
 }
 
@@ -215,34 +209,9 @@ impl View {
         self.rows(facts).get(self.index).copied()
     }
 
-    pub(crate) fn go_to_list(&mut self) {
+    fn go_to_list(&mut self) {
         self.page = Page::List;
         self.scroll = 0;
-    }
-
-    /// Where the chosen machine is in the list.
-    pub(crate) fn machine_at(&self, all: &[Other], place: usize) -> usize {
-        self.machine.as_ref().and_then(|name| all.iter().position(|one| one.name == *name)).unwrap_or(place).min(all.len() - 1)
-    }
-
-    fn press_in_machines(&mut self, key: Key, facts: &Facts) -> Option<Ask> {
-        let all = facts.machines();
-        let at = self.machine_at(&all, facts.place);
-        let to = match key {
-            Key::Up => at.saturating_sub(1),
-            Key::Down => at + 1,
-            Key::PageUp => 0,
-            Key::PageDown => all.len(),
-            // The page stays until the other machine is there, so nobody sees or uses the old one in between.
-            Key::Enter if at != facts.place => return Some(Ask::Machine(all[at].name.clone())),
-            Key::Enter => {
-                self.go_to_list();
-                return None;
-            }
-            _ => at,
-        };
-        self.machine = Some(all[to.min(all.len() - 1)].name.clone());
-        None
     }
 
     fn move_to(&mut self, index: usize, facts: &Facts) {
@@ -352,10 +321,8 @@ impl View {
         }
         let old = matches!(facts.machine.memory.health(), Health::LastSeen(_));
         match (self.page.clone(), key) {
-            (Page::List | Page::Machines, Key::Next) => return Some(Ask::NextMachine),
-            (Page::List | Page::Machines, Key::Previous) => return Some(Ask::PreviousMachine),
-            (Page::Machines, _) => return self.press_in_machines(key, facts),
-            (Page::List, Key::Char('m')) => (self.page, self.machine) = (Page::Machines, None),
+            (Page::List, Key::Next) => return Some(Ask::NextMachine),
+            (Page::List, Key::Previous) => return Some(Ask::PreviousMachine),
             (Page::List, Key::Char('h')) => self.page = Page::History,
             (Page::List, _) if old => self.say(crate::words!(Fact, "This machine isn't answering, so there is nothing to choose")),
             (Page::List, _) if facts.items.is_empty() => self.say(crate::words!(Fact, "There is nothing to choose")),

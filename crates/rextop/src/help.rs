@@ -56,8 +56,8 @@ Example: rextop brief",
     (
         "machines",
         "rextop machines [--json]",
-        "All your machines on one live screen. `enter` opens one, and everything rextop can do there works
-from here. With --json, or when it isn't run in a terminal, it prints once and ends.
+        "In a terminal this opens the same screen as `rextop`: your machines at the top, and `tab` goes from
+one to the next. With --json, or without a terminal, it prints once and ends.
 
 This machine and the others in `rex hosts`: whether each is on, whether rextop answers there,
 and its memory. Takes up to 25 seconds when one doesn't answer.

@@ -1,6 +1,6 @@
 //! Invented data, until the real collectors exist.
 
-use look::{Case, Facts, History, Id, Item, Machine, Memory, Other, words};
+use look::{Case, Facts, History, Id, Item, Machine, Memory, Other, State, words};
 
 fn items() -> Vec<Item> {
     vec![
@@ -37,7 +37,7 @@ fn items() -> Vec<Item> {
             Id(3),
             words!(Name, "Chrome"),
             9200,
-            words!(Why, "10 pages, largest 2.4 GB"),
+            words!(Why, "largest page 2.4 GB"),
             words!(Fact, "The browser you share with your agents"),
             Case::cant_tell(
                 words!(Fact, "When each page was last used"),
@@ -394,6 +394,76 @@ fn items() -> Vec<Item> {
     ]
 }
 
+fn studio() -> Other {
+    let memory = Memory { total_mb: 48_000, free_mb: 21_000, waiting: false, minutes_old: 0 };
+    Other { name: words!(Name, "studio"), state: State::Seen { memory, finished_mb: 1200 } }
+}
+
+fn silent() -> Other {
+    Other { name: words!(Name, "attic"), state: State::Silent }
+}
+
+/// How many machines can be on screen.
+pub const MACHINES: usize = 3;
+
+/// The machines one after the other: a busy server, a Mac, and one that went to sleep.
+#[must_use]
+pub fn machine(at: usize) -> Facts {
+    let atlas = facts();
+    let asleep = Memory { total_mb: 32_000, free_mb: 9000, waiting: false, minutes_old: 190 };
+    let harbor = Other { name: words!(Name, "harbor"), state: State::Seen { memory: asleep, finished_mb: 0 } };
+    let (name, first) = (words!(Name, "atlas"), atlas.as_other(words!(Name, "atlas")));
+    match at % MACHINES {
+        0 => atlas.among(name, 0, vec![studio(), harbor, silent()]),
+        1 => mac().among(words!(Name, "studio"), 1, vec![first, harbor, silent()]),
+        _ => {
+            let machine = Machine { name: words!(Name, "harbor"), memory: asleep, news: vec![], others: vec![] };
+            Facts::new(machine, vec![], History { hours: 0, free_mb: vec![], grew: vec![], returns: vec![] }).among(
+                words!(Name, "harbor"),
+                2,
+                vec![first, studio(), silent()],
+            )
+        }
+    }
+}
+
+fn mac() -> Facts {
+    let machine = Machine {
+        name: words!(Name, "studio"),
+        memory: Memory { total_mb: 48_000, free_mb: 21_000, waiting: false, minutes_old: 0 },
+        news: vec![words!(Fact, "Nothing is waiting for memory")],
+        others: vec![],
+    };
+    let tests = Case::likely_finished(
+        words!(Fact, "The tab that started it closed 5 hours ago"),
+        words!(Fact, "The page it is showing"),
+        words!(Fact, "The next test run opens a new one"),
+    )
+    .finished(words!(Fact, "Nobody is connected to it"));
+    let quiet = Case::cant_tell(
+        words!(Fact, "Whether you want to go on with it"),
+        words!(Fact, "What is on its screen"),
+        words!(Fact, "Its tab says how to resume it"),
+    )
+    .needed(words!(Fact, "It has not said that it is done"));
+    let used = Case::in_use(words!(Fact, "It is working right now"), words!(Fact, "The work it is doing"), words!(Fact, "Resume it in its folder"));
+    let items = vec![
+        Item::new(Id(1), words!(Name, "Test browser"), 900, words!(Why, "its tab is gone"), words!(Fact, "A browser that a test run left open"), tests.clone()),
+        Item::new(Id(2), words!(Name, "Preview server"), 300, words!(Why, "nobody connected"), words!(Fact, "A server for looking at a page"), tests),
+        Item::new(Id(3), words!(Name, "Invoice import"), 640, words!(Why, "quiet for 26h"), words!(Fact, "A Claude agent in a Rex tab"), quiet)
+            .in_tab(words!(Name, "Invoice import")),
+        Item::new(Id(4), words!(Name, "Search page"), 1100, words!(Why, "working now"), words!(Fact, "A Codex agent in a Rex tab"), used)
+            .in_tab(words!(Name, "Search page")),
+    ];
+    let history = History {
+        hours: 24,
+        free_mb: vec![30_000, 29_000, 29_000, 27_000, 26_000, 24_000, 25_000, 22_000, 21_000],
+        grew: vec![(words!(Name, "Test browser"), 900)],
+        returns: vec![(words!(Name, "Preview server"), words!(Why, "4 times this week"))],
+    };
+    Facts::new(machine, items, history)
+}
+
 /// A busy server and a quiet Mac.
 #[must_use]
 pub fn facts() -> Facts {
@@ -401,7 +471,7 @@ pub fn facts() -> Facts {
         name: words!(Name, "atlas"),
         memory: Memory { total_mb: 62_500, free_mb: 29_900, waiting: false, minutes_old: 0 },
         news: vec![words!(Fact, "Swap is full, no pressure"), words!(Fact, "Reviewer is using 444% CPU")],
-        others: vec![Other::new(words!(Name, "studio"), Memory { total_mb: 64_000, free_mb: 41_000, waiting: false, minutes_old: 0 }, [0, 6200, 14_500])],
+        others: vec![studio(), silent()],
     };
     let history = History {
         hours: 36,

@@ -2,10 +2,10 @@
 
 use unicode_width::UnicodeWidthStr;
 
-use crate::facts::{Facts, Health, Item, Memory, Other, Rest, Verdict};
+use crate::facts::{Facts, Health, Item, Memory, State, Verdict};
 use crate::keys::{Agent, Page, Row, View, leaves, of_group};
 use crate::paint::{Line, Picture, Tone};
-use crate::words::{Name, cut};
+use crate::words::cut;
 
 /// Below this the list is a name and a size.
 const NARROW: usize = 60;
@@ -18,7 +18,7 @@ const LIST: usize = 82;
 
 type Hint = (&'static str, &'static str);
 /// Never more than six.
-const LIST_KEYS: [Hint; 6] = [("space", "mark"), ("enter", "open"), ("c", "clean up"), ("h", "history"), ("m", "machines"), ("q", "quit")];
+const LIST_KEYS: [Hint; 6] = [("space", "mark"), ("enter", "open"), ("c", "clean up"), ("h", "history"), ("tab", "machine"), ("q", "quit")];
 
 const fn name_and_tone(verdict: Verdict) -> (&'static str, Tone) {
     match verdict {
@@ -114,24 +114,70 @@ fn of_total(memory: Memory, state: &str) -> String {
     format!(" of {}", if state.contains(" GB") { total.trim_end_matches(" GB") } else { &total })
 }
 
-fn header(facts: &Facts, width: usize) -> Vec<Line> {
-    let (machine, inner) = (&facts.machine, width - 4);
-    let (tone, state) = health(machine.memory.health(), &about(machine.memory.free_mb));
-    let mut left =
-        Line::default().bold(Tone::Plain, format!("  {}", cut(machine.name.as_str(), width - 7 - state.width()))).add(tone, "  ● ").bold(tone, state.as_str());
-    let known = !matches!(machine.memory.health(), Health::LastSeen(_));
-    if known && width >= NARROW {
-        left = left.add(Tone::Dim, of_total(machine.memory, &state));
-    }
-    let mut right = Line::default();
-    for Other { name, memory: state, .. } in &machine.others {
-        let (tone, words) = health(state.health(), "");
-        let words = if state.health() == Health::Fine { String::new() } else { format!(" {}", words.trim_end_matches(",  free")) };
-        let next = Line::default().add(Tone::Dim, name.as_str()).add(tone, format!(" ●{words}  "));
-        if left.width() + right.width() + next.width() < width {
-            right = right.join(next);
+/// A line for each machine, the one on screen marked. Everything below is about that one.
+fn machines(facts: &Facts, width: usize, height: usize) -> Vec<Line> {
+    let (all, place) = (facts.machines(), facts.place.min(facts.machine.others.len()));
+    // The list of what the machine holds needs the most room.
+    let room = (height.saturating_sub(16) / 2).max(2);
+    let top = (place + 1).saturating_sub(room);
+    let hidden = all.len().saturating_sub(room);
+    // The longest state and the number of hidden ones always fit beside the name.
+    let names = all.iter().map(|one| one.name.as_str().width()).max().unwrap_or(0).min(if width >= NARROW { 20 } else { width - 29 });
+    let states = all.iter().enumerate().skip(top).take(room).map(|(n, one)| {
+        let (tone, sign, state) = match one.state {
+            State::Seen { memory, .. } => {
+                let (tone, state) = health(memory.health(), &about(memory.free_mb));
+                (tone, "● ", state)
+            }
+            State::Connecting => (Tone::Dim, "", "connecting".to_owned()),
+            State::Silent => (Tone::Dim, "", "no rextop answers".to_owned()),
+            State::Off => (Tone::Dim, "", "off".to_owned()),
+        };
+        let (here, name) = (n == place, cut(one.name.as_str(), names));
+        let line = Line::default().add(tone, if here { "▌ " } else { "  " });
+        let line = if here { line.bold(Tone::Plain, name) } else { line.add(Tone::Dim, name) }.pad(names + 5).add(tone, sign);
+        let line = if here { line.bold(tone, state.as_str()) } else { line.add(tone, state.as_str()) };
+        match one.state {
+            State::Seen { memory, finished_mb } if width >= NARROW && !matches!(memory.health(), Health::LastSeen(_)) => {
+                let (tone, text) =
+                    if finished_mb > 0 { (Tone::Done, size(finished_mb) + " likely finished") } else { (Tone::Dim, "nothing likely finished".to_owned()) };
+                (here, line.add(Tone::Dim, of_total(memory, &state)), Some((tone, text)))
+            }
+            _ => (here, line, None),
         }
+    });
+    let states: Vec<_> = states.collect();
+    let column = states.iter().filter(|(_, _, holds)| holds.is_some()).map(|(_, line, _)| line.width()).max().unwrap_or(0) + 5;
+    let last = states.len().saturating_sub(1);
+    let lines = states.into_iter().enumerate().map(|(n, (here, line, holds))| {
+        let more = match n == last && hidden > 0 {
+            true if width >= NARROW => format!("{hidden} more  "),
+            true => format!("+{hidden}  "),
+            false => String::new(),
+        };
+        let line = match holds {
+            Some((tone, text)) if column + text.width() + more.width() < width => line.pad(column).add(tone, text),
+            _ => line,
+        };
+        let line = line.spread(Line::default().add(Tone::Dim, more), width);
+        if here { line.under_cursor() } else { line }
+    });
+    lines.collect()
+}
+
+fn header(facts: &Facts, width: usize, height: usize) -> Vec<Line> {
+    let (machine, inner) = (&facts.machine, width - 4);
+    let known = !matches!(machine.memory.health(), Health::LastSeen(_));
+    let mut out = vec![Line::default()];
+    if machine.others.is_empty() {
+        let (tone, state) = health(machine.memory.health(), &about(machine.memory.free_mb));
+        let name = cut(machine.name.as_str(), width - 7 - state.width());
+        let line = Line::default().bold(Tone::Plain, format!("  {name}")).add(tone, "  ● ").bold(tone, state.as_str());
+        out.push(if known && width >= NARROW { line.add(Tone::Dim, of_total(machine.memory, &state)) } else { line });
+    } else {
+        out.extend(machines(facts, width, height));
     }
+    let holds = [Verdict::LikelyFinished, Verdict::CantTell, Verdict::InUse].map(|verdict| facts.sum(verdict));
     let mut news = String::new();
     for fact in machine.news.iter().filter(|_| known) {
         let gap = if news.is_empty() { "" } else { "   ·   " };
@@ -139,15 +185,8 @@ fn header(facts: &Facts, width: usize) -> Vec<Line> {
             news = news + gap + fact.as_str();
         }
     }
-    vec![
-        Line::default(),
-        left.spread(right, width),
-        Line::default(),
-        meter(machine.memory, facts.as_other(machine.name.clone()).holds, width),
-        Line::default(),
-        Line::default().add(Tone::Dim, format!("  {news}")),
-        Line::default(),
-    ]
+    out.extend([Line::default(), meter(machine.memory, holds, width), Line::default(), Line::default().add(Tone::Dim, format!("  {news}")), Line::default()]);
+    out
 }
 
 fn group_row(view: &View, facts: &Facts, verdict: Verdict, here: bool, width: usize) -> Line {
@@ -295,73 +334,6 @@ fn clean_up(view: &mut View, facts: &Facts, width: usize, height: usize) -> Vec<
     out
 }
 
-/// One machine: its name and state, its memory, and the one thing worth knowing.
-fn machine_block(one: &Other, own: bool, here: bool, width: usize) -> [Line; 4] {
-    let state = one.memory.health();
-    let (tone, words) = health(state, &about(one.memory.free_mb));
-    let (known, roomy) = (!matches!(state, Health::LastSeen(_)), width >= NARROW);
-    let name = cut(one.name.as_str(), if roomy { 22 } else { width - 7 - words.width() });
-    let mut title = Line::default().add(tone, if here { "▌ " } else { "  " }).bold(Tone::Plain, name);
-    title = if roomy { title.pad(26).add(tone, "● ") } else { title.add(tone, "  ● ") }.bold(tone, words.as_str());
-    if roomy && known {
-        title = title.add(Tone::Dim, of_total(one.memory, &words));
-    }
-    let sign = if !own {
-        ""
-    } else if roomy {
-        "this machine  "
-    } else {
-        "here  "
-    };
-    let sign = Line::default().add(Tone::Dim, if title.width() + sign.len() < width { sign } else { "" });
-    let title = title.spread(sign, width).pad(width);
-    // The words for the colors in the bar.
-    let mut about = Line::default().add(Tone::Plain, "  ");
-    if known {
-        for (mb, tone, words) in [(one.holds[0], Tone::Done, "likely finished"), (one.holds[1], Tone::Unsure, "can't tell")] {
-            let gap = if about.width() > 2 { "   ·   " } else { "" };
-            let text = format!("{} {words}", size(mb));
-            if mb > 0 && about.width() + gap.width() + text.width() < width {
-                about = about.add(Tone::Dim, gap).add(tone, text);
-            }
-        }
-        if one.holds[0] + one.holds[1] == 0 {
-            about = about.add(Tone::Dim, "Nothing found so far");
-        }
-    } else {
-        about = about.add(Tone::Dim, "Not answering");
-    }
-    [if here { title.under_cursor() } else { title }, meter(one.memory, one.holds, width), about, Line::default()]
-}
-
-fn machines(view: &View, facts: &Facts, width: usize, height: usize) -> Vec<Line> {
-    let all = facts.machines();
-    let at = view.machine_at(&all, facts.place);
-    let mut out = vec![Line::default(), Line::default().bold(Tone::Plain, "  Machines"), Line::default()];
-    // Whole machines only, and always the chosen one.
-    let room = (height - out.len() - 2) / 4;
-    let top = (at + 1).saturating_sub(room);
-    for (n, one) in all.iter().enumerate().skip(top).take(room) {
-        out.extend(machine_block(one, n == 0, n == at, width));
-    }
-    out.resize_with(height - 2, Line::default);
-    let hidden = all.len().saturating_sub(top + room);
-    let rest = match &facts.rest {
-        _ if hidden > 0 => return finish(out, more(hidden), width),
-        Rest::Looking => "Looking for your other machines".to_owned(),
-        Rest::Unknown => "Rex can't be asked about other machines".to_owned(),
-        Rest::Silent(names) if names.is_empty() && all.len() == 1 => "Rex knows no other machine that is on".to_owned(),
-        Rest::Silent(names) if names.is_empty() => String::new(),
-        Rest::Silent(names) => format!("No answer from rextop on {}", names.iter().map(Name::as_str).collect::<Vec<_>>().join(", ")),
-    };
-    finish(out, Line::default().add(Tone::Dim, format!("  {}", cut(&rest, width - 4))), width)
-}
-
-fn finish(mut out: Vec<Line>, last: Line, width: usize) -> Vec<Line> {
-    out.extend([last, hints(&[("enter", "open"), ("tab", "next machine"), ("esc", "back"), ("q", "quit")], width)]);
-    out
-}
-
 /// Before the first facts arrive.
 pub(crate) fn first_look(height: usize) -> Picture {
     let mut lines = vec![Line::default(), Line::default().add(Tone::Dim, "  Looking at this machine")];
@@ -398,12 +370,12 @@ fn status(view: &View, facts: &Facts, item: Option<&Item>, width: usize) -> Line
 
 fn list(view: &mut View, facts: &Facts, width: usize, height: usize) -> Vec<Line> {
     let wide = width >= WIDE;
-    let mut out = header(facts, width);
+    let mut out = header(facts, width, height);
     let room = height.saturating_sub(out.len() + 3).max(1);
     if let Some(mut body) = empty_list(facts, width) {
         body.resize_with(room, Line::default);
         out.extend(body);
-        out.extend([Line::default(), status(view, facts, None, width), hints(&list_keys(facts)[3..], width)]);
+        out.extend([Line::default(), status(view, facts, None, width), hints(&list_keys(facts, NARROW)[3..], width)]);
         return out;
     }
     let rows = view.rows(facts);
@@ -454,12 +426,15 @@ fn list(view: &mut View, facts: &Facts, width: usize, height: usize) -> Vec<Line
         body = body.into_iter().zip(side).map(|(left, right)| left.pad(LIST).add(Tone::Plain, "    ").join(right)).collect();
     }
     out.extend(body);
-    out.extend([more(places.len().saturating_sub(view.top + room)), status(view, facts, item, width), hints(&list_keys(facts), width)]);
+    out.extend([more(places.len().saturating_sub(view.top + room)), status(view, facts, item, width), hints(&list_keys(facts, width), width)]);
     out
 }
 
-fn list_keys(facts: &Facts) -> Vec<Hint> {
-    LIST_KEYS.into_iter().filter(|(key, _)| *key != "m" || !facts.machine.others.is_empty() || facts.rest != Rest::default()).collect()
+fn list_keys(facts: &Facts, width: usize) -> Vec<Hint> {
+    let several = !facts.machine.others.is_empty();
+    // On a phone only three fit. Enter is the one people try anyway.
+    let short: &[&str] = if several && width < NARROW { &["enter", "h"] } else { &[] };
+    LIST_KEYS.into_iter().filter(|(key, _)| (*key != "tab" || several) && !short.contains(key)).collect()
 }
 
 fn more(hidden: usize) -> Line {
@@ -500,7 +475,6 @@ impl View {
                 }
                 page(facts, self, (&title, tone), detail(item, inner), &keys, (width, height))
             }
-            (Page::Machines, _) => machines(self, facts, width, height),
             (Page::History, _) => page(facts, self, ("History", Tone::Plain), history(facts, inner), &[("esc", "back")], (width, height)),
             (Page::CleanUp(_), _) => {
                 let body = clean_up(self, facts, inner, height);

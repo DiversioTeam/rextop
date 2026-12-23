@@ -195,6 +195,12 @@ impl Place {
 }
 
 impl Latest {
+    /// The last reading, if there was one.
+    #[must_use]
+    pub fn facts(&self) -> Option<Facts> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map(|(_, judged)| judged.facts.clone())
+    }
+
     /// What is known, once everything has been looked at.
     #[must_use]
     pub fn text(&self, look: Look) -> Option<String> {
@@ -261,7 +267,7 @@ impl Latest {
                 let note = if copy.is_some() { words!(Fact, "Brief copied. Paste it into any agent on {}", here) } else { words!(Fact, "Nothing to copy yet") };
                 (Reply { note, copy }, None)
             }
-            Ask::NextMachine | Ask::PreviousMachine | Ask::Machine(_) | Ask::Quit => (say(words!(Fact, "There is only one machine")), None),
+            Ask::NextMachine | Ask::PreviousMachine | Ask::Quit => (say(words!(Fact, "There is only one machine")), None),
         }
     }
 }
