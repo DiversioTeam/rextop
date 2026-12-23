@@ -1,6 +1,9 @@
 //! The only place that starts a program, and the full list of what it can start. Nothing here stops or deletes.
 
 use std::io::{BufReader, Read as _};
+#[cfg(unix)]
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Stdio};
 use std::sync::mpsc;
 use std::thread;
@@ -25,6 +28,14 @@ pub enum Rex<'a> {
     Server,
     /// Shows a tab.
     Show(&'a str, &'a str),
+    /// The other machines.
+    Hosts,
+    /// Starts rextop for a viewer on another machine, in a terminal without a tab. It ends by itself.
+    Serve(&'a str),
+    /// The connections through a session.
+    Forwards(&'a str),
+    /// Ends one of them. Only for those that lead to rextop.
+    EndForward(&'a str, &'a str),
     /// Opens a tab with an agent in this folder: session, folder, agent, first message.
     Start(&'a str, &'a str, Agent, &'a str),
 }
@@ -38,6 +49,10 @@ impl Rex<'_> {
             Self::Resume(session, block) => vec!["block", "call", "-s", session, "-b", block, "program_resume_records"],
             Self::Title(session, block) => vec!["block", "call", "-s", session, "-b", block, "title"],
             Self::Server => vec!["api", "call", "server.status"],
+            Self::Hosts => vec!["hosts", "--json"],
+            Self::Serve(_) => vec!["api", "call", "session.new_block"],
+            Self::Forwards(session) => vec!["forward", "ls", "-s", session, "--json"],
+            Self::EndForward(session, block) => vec!["forward", "close", "-s", session, block],
             Self::Show(session, window) => vec!["window", "focus", "-s", session, window],
             Self::Start(session, folder, agent, message) => {
                 let agent: &[&str] = match agent {
@@ -59,8 +74,65 @@ impl Rex<'_> {
     /// Tells Rex. `None` when it isn't installed, doesn't answer or says no.
     #[must_use]
     pub fn run(&self) -> Option<Vec<u8>> {
-        run("rex", &[&["--autostart=false", "--timeout", "5s"], self.words().as_slice()].concat())
+        self.run_with(&[])
     }
+
+    /// Asks Rex on another machine.
+    #[must_use]
+    pub fn ask_on(&self, host: &str) -> Option<serde_json::Value> {
+        serde_json::from_slice(&self.run_with(&[&server(host)])?).ok()
+    }
+
+    fn run_with(&self, server: &[&str]) -> Option<Vec<u8>> {
+        let options = match self {
+            // Closes however it ends, so nothing hidden stays behind.
+            Self::Serve(session) => serde_json::json!({
+                "session_id": session, "flavor": "com.superlogical.terminal.shell", "label": "rextop",
+                "options": {"command": ["rextop", "--serve"], "exit": {"on_completion": true, "quick_exit_threshold_ms": 0}}
+            })
+            .to_string(),
+            _ => String::new(),
+        };
+        let options: &[&str] = if options.is_empty() { &[] } else { &[&options] };
+        run("rex", &[server, &["--autostart=false", "--timeout", "5s"], self.words().as_slice(), options].concat())
+    }
+}
+
+/// One word, so a name can't be taken for an option.
+fn server(host: &str) -> String {
+    format!("--server={host}")
+}
+
+/// Where rextop listens for rextop on other machines, seen from the home folder.
+pub const SOCKET: &str = ".local/state/rextop/serve.sock";
+
+/// The same in full. Not in `XDG_STATE_HOME`: the other machine can't know that.
+#[must_use]
+pub fn socket() -> Option<PathBuf> {
+    Some(crate::history::home()?.join(SOCKET))
+}
+
+/// Starts to listen there, in a folder only the owner may open. `None` when another rextop already does.
+///
+/// # Errors
+/// When there is no place for it.
+#[cfg(unix)]
+pub fn listen() -> std::io::Result<Option<UnixListener>> {
+    use std::os::unix::fs::{DirBuilderExt as _, FileTypeExt as _, PermissionsExt as _};
+    let path = socket().ok_or(std::io::ErrorKind::NotFound)?;
+    if UnixStream::connect(&path).is_ok() {
+        return Ok(None);
+    }
+    let folder = path.parent().unwrap_or(&path);
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(folder)?;
+    if std::fs::symlink_metadata(&path).is_ok_and(|file| file.file_type().is_socket()) {
+        // The reviewed exception: rextop's own socket, and nobody answers on it.
+        #[allow(clippy::disallowed_methods)]
+        std::fs::remove_file(&path)?;
+    }
+    let listener = UnixListener::bind(&path)?;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+    Ok(Some(listener))
 }
 
 /// How macOS uses its memory, in its own words.
@@ -96,7 +168,7 @@ fn run(program: &str, words: &[&str]) -> Option<Vec<u8>> {
     child.0.wait().ok()?.success().then_some(answer)
 }
 
-/// Rex telling us what changes in one session, line by line. Ends when it is dropped.
+/// A `rex` that keeps running for us: it tells what changes, or carries a connection. Ends when it is dropped.
 pub struct Listener(Child);
 
 impl Listener {
@@ -106,6 +178,13 @@ impl Listener {
         let mut child = command("rex", &["--autostart=false", "events", "-s", session, "--json"]).stdout(Stdio::piped()).spawn().ok()?;
         let lines = child.stdout.take()?;
         Some((Self(child), BufReader::new(lines)))
+    }
+
+    /// A way to rextop on another machine, as a socket on this one.
+    #[must_use]
+    pub fn forward(host: &str, session: &str, here: &Path) -> Option<Self> {
+        let path = format!("{}:~/{SOCKET}", here.display());
+        command("rex", &[&server(host), "--autostart=false", "forward", "new", "-s", session, "-L", &path]).stdout(Stdio::null()).spawn().ok().map(Self)
     }
 }
 

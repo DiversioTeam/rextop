@@ -1,0 +1,177 @@
+//! Answers rextop on the owner's other machines: hands over the facts, and does here what is asked for there.
+//!
+//! Rex starts this when somebody looks, and it ends by itself when nobody does. The socket is in a folder only the owner
+//! may open, and Rex carries it to the other machine.
+
+use std::io::{self, BufRead as _, BufReader, Write as _};
+use std::os::unix::net::UnixStream;
+use std::path::Path;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use look::Facts;
+use serde_json::{Value, json};
+
+use crate::collect::{Collector, Latest, MEMORY_EVERY};
+use crate::command::{self, Rex};
+
+/// What both sides must agree on. Counts up when the facts change their shape.
+pub const VERSION: u64 = 1;
+/// Something is said at least this often, so silence means the connection is gone.
+pub const HEARTBEAT: Duration = Duration::from_secs(20);
+/// After the last viewer left.
+const LINGER: Duration = Duration::from_secs(60);
+
+struct Viewer {
+    stream: Arc<Mutex<UnixStream>>,
+    /// Has not seen any facts yet.
+    new: bool,
+    gone: bool,
+}
+
+#[derive(Clone, Default)]
+struct Viewers(Arc<Mutex<Vec<Viewer>>>);
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// One message on one line.
+///
+/// # Errors
+/// When the other side is gone.
+pub fn say(mut stream: &UnixStream, message: &Value) -> io::Result<()> {
+    stream.write_all(format!("{message}\n").as_bytes())
+}
+
+impl Viewers {
+    /// Greets a viewer and does what it asks for, until it leaves.
+    fn welcome(&self, stream: UnixStream, latest: &Latest) -> io::Result<()> {
+        // A viewer that stopped reading must not hold up the others.
+        stream.set_write_timeout(Some(Duration::from_secs(5)))?;
+        say(&stream, &json!({"rextop": VERSION}))?;
+        let lines = BufReader::new(stream.try_clone()?).lines();
+        let stream = Arc::new(Mutex::new(stream));
+        lock(&self.0).push(Viewer { stream: Arc::clone(&stream), new: true, gone: false });
+        for line in lines.map_while(Result::ok) {
+            let ask = serde_json::from_str::<Value>(&line).ok().and_then(|mut message| serde_json::from_value(message["ask"].take()).ok());
+            let Some(ask) = ask else { continue };
+            let reply = latest.answer(&ask);
+            say(&lock(&stream), &json!({"reply": reply}))?;
+        }
+        for viewer in lock(&self.0).iter_mut().filter(|viewer| Arc::ptr_eq(&viewer.stream, &stream)) {
+            viewer.gone = true;
+        }
+        Ok(())
+    }
+
+    /// Hands out what is new. Returns whether anybody is there.
+    fn tell(&self, facts: &Facts, changed: bool, news: bool) -> bool {
+        let mut viewers = lock(&self.0);
+        for viewer in viewers.iter_mut() {
+            let message = if viewer.new || changed {
+                json!({"facts": facts})
+            } else if news {
+                json!({"memory": facts.memory()})
+            } else {
+                continue;
+            };
+            viewer.new = false;
+            viewer.gone |= say(&lock(&viewer.stream), &message).is_err();
+        }
+        viewers.retain(|viewer| !viewer.gone);
+        !viewers.is_empty()
+    }
+}
+
+/// Closes the connections through Rex to rextop's socket on a machine, all of them or those from one place.
+pub fn close_forwards(host: Option<&str>, from: Option<&Path>) {
+    let ask = |question: &Rex<'_>| host.map_or_else(|| question.ask(), |host| question.ask_on(host));
+    let ours = |forward: &Value| {
+        let ends_at = |key: &str, path: &str| forward[key].as_str().is_some_and(|end| end.ends_with(path));
+        ends_at("connect", command::SOCKET) && from.is_none_or(|from| ends_at("listen", &from.display().to_string()))
+    };
+    let sessions = ask(&Rex::Sessions).unwrap_or_default();
+    for session in sessions["sessions"].as_array().into_iter().flatten().filter_map(|session| session["session_id"].as_str()) {
+        let forwards = ask(&Rex::Forwards(session)).unwrap_or_default();
+        for forward in forwards["forwards"].as_array().into_iter().flatten().filter(|forward| ours(forward)) {
+            if let Some(block) = forward["block_id"].as_str() {
+                let _ = ask(&Rex::EndForward(session, block));
+            }
+        }
+    }
+}
+
+/// Serves until nobody has looked for a minute.
+///
+/// # Errors
+/// When there is no place for the socket, or this system can't be read.
+pub fn serve() -> io::Result<()> {
+    // Another one is already doing this.
+    let Some(listener) = command::listen()? else { return Ok(()) };
+    let mut collector = Collector::new()?;
+    let (latest, listeners, viewers) = (collector.latest(), collector.listeners(), Viewers::default());
+    let door = viewers.clone();
+    thread::spawn(move || {
+        for stream in listener.incoming().map_while(Result::ok) {
+            let (door, latest) = (door.clone(), latest.clone());
+            thread::spawn(move || door.welcome(stream, &latest));
+        }
+    });
+    let (mut watched, mut said, mut last) = (Instant::now(), Instant::now(), None::<Facts>);
+    while watched.elapsed() < LINGER {
+        let facts = collector.collect();
+        let changed = !last.as_ref().is_some_and(|last| last.same_items(&facts));
+        let news = last.as_ref().is_none_or(|last| last.memory() != facts.memory()) || said.elapsed() >= HEARTBEAT;
+        if viewers.tell(&facts, changed, news) {
+            watched = Instant::now();
+        }
+        if changed || news {
+            said = Instant::now();
+        }
+        last = Some(facts);
+        thread::sleep(MEMORY_EVERY);
+    }
+    listeners.end();
+    // Their other side ended without a word, or it would still be connected.
+    close_forwards(None, None);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_viewer_gets_everything_once_and_then_only_what_is_new() {
+        let (here, there) = UnixStream::pair().expect("pair");
+        let viewers = Viewers::default();
+        let door = viewers.clone();
+        thread::spawn(move || door.welcome(here, &Latest::default()));
+        let lines = BufReader::new(there.try_clone().expect("clone")).lines().map_while(Result::ok);
+        let (send, heard) = std::sync::mpsc::channel();
+        thread::spawn(move || lines.for_each(|line| send.send(line).unwrap_or_default()));
+        let next = || serde_json::from_str::<Value>(&heard.recv_timeout(Duration::from_secs(5)).expect("line")).expect("json");
+        assert_eq!(next()["rextop"], VERSION);
+        let facts = crate::sample::facts();
+        let start = Instant::now();
+        while !viewers.tell(&facts, false, false) {
+            assert!(start.elapsed() < Duration::from_secs(5), "nobody was welcomed");
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(serde_json::from_value::<Facts>(next()["facts"].take()).expect("facts"), facts);
+        viewers.tell(&facts, false, false);
+        viewers.tell(&facts, false, true);
+        assert_eq!(serde_json::from_value::<look::Memory>(next()["memory"].take()).expect("memory"), facts.memory());
+
+        say(&there, &json!({"ask": look::Ask::CopyBrief(look::Scope::WholeMachine)})).expect("asked");
+        assert_eq!(next()["reply"]["note"], "Nothing to copy yet");
+        there.shutdown(std::net::Shutdown::Both).expect("left");
+        let start = Instant::now();
+        while viewers.tell(&facts, false, false) {
+            assert!(start.elapsed() < Duration::from_secs(5), "a viewer that left is still counted");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+}

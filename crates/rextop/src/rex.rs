@@ -85,7 +85,7 @@ impl Default for Listeners {
 }
 
 impl Listeners {
-    fn change<T>(&self, change: impl FnOnce(&mut BTreeMap<String, Listener>) -> T) -> Option<T> {
+    pub(crate) fn change<T>(&self, change: impl FnOnce(&mut BTreeMap<String, Listener>) -> T) -> Option<T> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner).as_mut().map(change)
     }
 

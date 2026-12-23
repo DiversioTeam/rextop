@@ -380,7 +380,7 @@ fn only_paint_knows_colors_and_only_look_draws() {
             }
         }
         // Each exception to a lint is listed here, so adding one is a visible decision.
-        let reviewed = if file == "rextop/src/command.rs" { 2 } else { 0 };
+        let reviewed = if file == "rextop/src/command.rs" { 3 } else { 0 };
         assert_eq!(text.matches("allow(").count() + text.matches("expect(").count(), reviewed, "{file} switches a check off");
     }
     assert!(!include_str!("../../rextop/src/command.rs").contains("io::stdout"), "command.rs may not print");

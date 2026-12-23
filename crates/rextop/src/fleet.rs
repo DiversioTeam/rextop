@@ -1,0 +1,349 @@
+//! The owner's other machines. Rex knows them and carries the connection. Each one judges itself, see `serve`.
+
+use std::collections::BTreeSet;
+use std::io::{BufRead as _, BufReader, Lines};
+use std::os::unix::net::UnixStream;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime};
+
+use look::{Ask, Facts, Memory, Name, Reply, words};
+use serde_json::{Value, json};
+
+use crate::collect::{Collector, Latest};
+use crate::command::{Listener, Rex};
+use crate::history::folder;
+use crate::rex::Listeners;
+use crate::serve::{HEARTBEAT, VERSION, close_forwards, say};
+
+/// Between two looks at Rex's list of machines, and at one that is off.
+const LOOK_AGAIN: Duration = Duration::from_secs(60);
+/// A machine without rextop is asked less and less often.
+const FIRST_RETRY: Duration = Duration::from_secs(20);
+const LAST_RETRY: Duration = Duration::from_secs(3600);
+/// For the program over there to start.
+const START: Duration = Duration::from_secs(15);
+/// For something the owner asked for.
+const ANSWER: Duration = Duration::from_secs(20);
+
+type Conversation = Lines<BufReader<UnixStream>>;
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[derive(Default)]
+struct Link {
+    /// The last facts, and when anything was heard. By the wall clock, because other clocks stop while a laptop sleeps.
+    seen: Option<(Facts, SystemTime)>,
+    /// To ask for something. `None` while there is no connection.
+    stream: Option<UnixStream>,
+    reply: Option<mpsc::Sender<Reply>>,
+}
+
+struct Host {
+    /// What Rex calls it.
+    label: String,
+    name: Name,
+    /// Its end of the connection on this machine.
+    socket: std::path::PathBuf,
+    link: Mutex<Link>,
+}
+
+impl Host {
+    fn facts(&self) -> Option<Facts> {
+        let (facts, heard) = lock(&self.link).seen.clone()?;
+        Some(facts.heard(heard.elapsed().map_or(0, |age| age.as_secs() / 60)))
+    }
+
+    fn hear(&self, line: &str) {
+        let mut message: Value = serde_json::from_str(line).unwrap_or_default();
+        let mut link = lock(&self.link);
+        if let Ok(facts) = serde_json::from_value::<Facts>(message["facts"].take()) {
+            link.seen = Some((facts, SystemTime::now()));
+        } else if let (Ok(memory), Some((facts, heard))) = (serde_json::from_value::<Memory>(message["memory"].take()), &mut link.seen) {
+            facts.remember(memory);
+            *heard = SystemTime::now();
+        } else if let (Ok(reply), Some(waiting)) = (serde_json::from_value(message["reply"].take()), &link.reply) {
+            waiting.send(reply).unwrap_or_default();
+        }
+    }
+
+    /// Connects when somebody with the same version answers.
+    fn greet(&self) -> Option<(UnixStream, Conversation)> {
+        let stream = UnixStream::connect(&self.socket).ok()?;
+        stream.set_read_timeout(Some(HEARTBEAT * 3)).ok()?;
+        stream.set_write_timeout(Some(Duration::from_secs(5))).ok()?;
+        let mut lines = BufReader::new(stream.try_clone().ok()?).lines();
+        let hello: Value = serde_json::from_str(&lines.next()?.ok()?).ok()?;
+        (hello["rextop"] == VERSION).then_some((stream, lines))
+    }
+
+    /// Starts rextop over there and a way to it.
+    fn open(&self, tunnels: &Listeners) -> Option<(UnixStream, Conversation)> {
+        let sessions = Rex::Sessions.ask_on(&self.label)?;
+        let session = sessions["sessions"][0]["session_id"].as_str()?;
+        Rex::Serve(session).ask_on(&self.label)?;
+        let tunnel = Listener::forward(&self.label, session, &self.socket)?;
+        tunnels.change(|all| _ = all.insert(self.label.clone(), tunnel))?;
+        let start = Instant::now();
+        while start.elapsed() < START {
+            thread::sleep(Duration::from_millis(500));
+            if let Some(connected) = self.greet() {
+                return Some(connected);
+            }
+        }
+        // Nobody is there to do it.
+        close_forwards(Some(&self.label), Some(&self.socket));
+        None
+    }
+
+    fn follow(&self, stream: UnixStream, lines: Conversation) {
+        lock(&self.link).stream = Some(stream);
+        for line in lines.map_while(Result::ok) {
+            self.hear(&line);
+        }
+        let mut link = lock(&self.link);
+        (link.stream, link.reply) = (None, None);
+    }
+
+    /// Keeps the connection for as long as rextop runs.
+    fn stay(&self, tunnels: &Listeners) {
+        let mut wait = FIRST_RETRY;
+        loop {
+            // Another rextop on this machine may have a way there already.
+            if let Some((stream, lines)) = self.greet().or_else(|| self.open(tunnels)) {
+                self.follow(stream, lines);
+                wait = FIRST_RETRY;
+            }
+            if tunnels.change(|all| _ = all.remove(&self.label)).is_none() {
+                return;
+            }
+            if Rex::Server.ask_on(&self.label).is_none() {
+                thread::sleep(LOOK_AGAIN);
+            } else {
+                thread::sleep(wait);
+                wait = (wait * 2).min(LAST_RETRY);
+            }
+        }
+    }
+
+    fn ask(&self, ask: &Ask) -> Option<Reply> {
+        let (send, receive) = mpsc::channel();
+        let mut link = lock(&self.link);
+        say(link.stream.as_ref()?, &json!({"ask": ask})).ok()?;
+        link.reply = Some(send);
+        drop(link);
+        receive.recv_timeout(ANSWER).ok()
+    }
+}
+
+/// The machines Rex knows, without this one, and each only once however many names it has.
+struct Finder {
+    hosts: Arc<Mutex<Vec<Arc<Host>>>>,
+    tunnels: Listeners,
+    here: Name,
+    labels: BTreeSet<String>,
+    machines: BTreeSet<String>,
+}
+
+impl Finder {
+    /// A machine to connect to, unless we know it under another name.
+    fn new_one(&mut self, label: &str, machine: &str) -> Option<Arc<Host>> {
+        self.labels.insert(label.to_owned());
+        if !self.machines.insert(machine.to_owned()) {
+            return None;
+        }
+        // Two machines with one name would look like the same one.
+        let taken = |name: &Name| *name == self.here || lock(&self.hosts).iter().any(|host| host.name == *name);
+        let name = Some(Name::fit(label)).filter(|name| !taken(name)).unwrap_or_else(|| Name::fit(&format!("{} {label}", machine.get(..4).unwrap_or("Rex"))));
+        let short: String = machine.chars().filter(char::is_ascii_alphanumeric).take(12).collect();
+        let host = Host { label: label.to_owned(), name, socket: folder().join(format!("to-{short}.sock")), link: Mutex::default() };
+        Some(Arc::new(host))
+    }
+
+    fn look(&mut self) -> Option<()> {
+        let id = |status: &Value| status["host_id"].as_str().map(str::to_owned);
+        self.machines.insert(id(&Rex::Server.ask()?)?);
+        let answer = Rex::Hosts.ask()?;
+        for label in answer["hosts"].as_array()?.iter().filter_map(|host| host["host"]["label"].as_str()) {
+            if self.labels.contains(label) {
+                continue;
+            }
+            // One that is off is asked again next time.
+            let Some(machine) = Rex::Server.ask_on(label).as_ref().and_then(id) else { continue };
+            if let Some(host) = self.new_one(label, &machine) {
+                lock(&self.hosts).push(Arc::clone(&host));
+                let tunnels = self.tunnels.clone();
+                thread::spawn(move || host.stay(&tunnels));
+            }
+        }
+        Some(())
+    }
+}
+
+/// This machine and the others, one of them on screen.
+#[derive(Clone)]
+pub struct Fleet {
+    here: Name,
+    latest: Latest,
+    hosts: Arc<Mutex<Vec<Arc<Host>>>>,
+    /// `None` is this machine.
+    shown: Arc<Mutex<Option<Name>>>,
+    tunnels: Listeners,
+}
+
+impl Fleet {
+    /// Starts to look for the other machines.
+    #[must_use]
+    pub fn new(collector: &Collector) -> Self {
+        let fleet = Self {
+            here: Name::fit(&crate::collect::machine_name()),
+            latest: collector.latest(),
+            hosts: Arc::default(),
+            shown: Arc::default(),
+            tunnels: Listeners::default(),
+        };
+        let (hosts, tunnels, here) = (Arc::clone(&fleet.hosts), fleet.tunnels.clone(), fleet.here.clone());
+        thread::spawn(move || {
+            let mut finder = Finder { hosts, tunnels, here, labels: BTreeSet::new(), machines: BTreeSet::new() };
+            loop {
+                let _ = finder.look();
+                thread::sleep(LOOK_AGAIN);
+            }
+        });
+        fleet
+    }
+
+    /// The ways to the other machines, to end them.
+    #[must_use]
+    pub fn tunnels(&self) -> Listeners {
+        self.tunnels.clone()
+    }
+
+    /// Every machine that ever answered, this one first.
+    fn all(&self, here: Facts) -> Vec<(Name, Facts)> {
+        let hosts = lock(&self.hosts).clone();
+        let others = hosts.iter().filter_map(|host| Some((host.name.clone(), host.facts()?)));
+        std::iter::once((self.here.clone(), here)).chain(others).collect()
+    }
+
+    /// The facts of the machine on screen, and how the others are.
+    #[must_use]
+    pub fn facts(&self, here: Facts) -> Facts {
+        let mut all = self.all(here);
+        let shown = lock(&self.shown).clone();
+        let at = shown.and_then(|shown| all.iter().position(|(name, _)| *name == shown)).unwrap_or(0);
+        let (name, facts) = all.remove(at);
+        facts.among(name, all.into_iter().map(|(name, facts)| (name, facts.memory())).collect())
+    }
+
+    /// Does what the owner asked for while looking at this machine. Nothing to say means there is something else to see.
+    #[must_use]
+    pub fn answer(&self, ask: &Ask, machine: &Name) -> Option<Reply> {
+        let say = |note| Some(Reply { note, copy: None });
+        let hosts = lock(&self.hosts).clone();
+        if *ask == Ask::NextMachine {
+            let names: Vec<&Name> = std::iter::once(&self.here).chain(hosts.iter().filter(|host| host.facts().is_some()).map(|host| &host.name)).collect();
+            if names.len() < 2 {
+                return say(if hosts.is_empty() {
+                    words!(Fact, "Rex knows no other machine that is on")
+                } else {
+                    words!(Fact, "No other machine has answered yet. Each needs this version of rextop")
+                });
+            }
+            let at = names.iter().position(|name| *name == machine).unwrap_or(0);
+            *lock(&self.shown) = Some(names[(at + 1) % names.len()].clone());
+            return None;
+        }
+        match hosts.iter().find(|host| host.name == *machine) {
+            None => Some(self.latest.answer(ask)),
+            Some(host) => host.ask(ask).or_else(|| say(words!(Fact, "{} didn't answer. Look there before you try again", machine.as_str()))),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sample;
+
+    fn host(label: &str) -> Arc<Host> {
+        Arc::new(Host { label: label.into(), name: Name::fit(label), socket: "".into(), link: Mutex::default() })
+    }
+
+    fn fleet(hosts: Vec<Arc<Host>>) -> Fleet {
+        Fleet { here: Name::fit("desk"), latest: Latest::default(), hosts: Arc::new(Mutex::new(hosts)), shown: Arc::default(), tunnels: Listeners::default() }
+    }
+
+    fn line(facts: &Facts) -> String {
+        json!({"facts": facts}).to_string()
+    }
+
+    #[test]
+    fn tab_goes_around_the_machines_that_answered() {
+        let (near, far, off) = (host("near"), host("far"), host("off"));
+        let fleet = fleet(vec![Arc::clone(&near), Arc::clone(&far), off]);
+        let name = |facts: &Facts| facts.name().as_str().to_owned();
+        assert!(fleet.answer(&Ask::NextMachine, &Name::fit("desk")).is_some(), "nobody answered, so say so");
+        near.hear(&line(&sample::facts()));
+        far.hear(&line(&sample::facts()));
+        let mut seen = vec![];
+        for _ in 0..4 {
+            let facts = fleet.facts(sample::facts());
+            seen.push(name(&facts));
+            assert_eq!(fleet.answer(&Ask::NextMachine, facts.name()), None);
+        }
+        assert_eq!(seen, ["desk", "near", "far", "desk"]);
+    }
+
+    #[test]
+    fn a_machine_that_went_silent_is_last_seen_and_nothing_more() {
+        let far = host("far");
+        far.hear(&line(&sample::facts()));
+        let ago = SystemTime::now() - Duration::from_secs(600);
+        if let Some((_, heard)) = &mut lock(&far.link).seen {
+            *heard = ago;
+        }
+        assert_eq!(far.facts().expect("facts").memory().minutes_old, 10);
+        far.hear(&json!({"memory": Memory { total_mb: 100, free_mb: 7, waiting: false, minutes_old: 0 }}).to_string());
+        let memory = far.facts().expect("facts").memory();
+        assert_eq!((memory.free_mb, memory.minutes_old), (7, 0));
+    }
+
+    #[test]
+    fn what_is_asked_goes_to_the_machine_on_screen() {
+        let far = host("far");
+        far.hear(&line(&sample::facts()));
+        let fleet = fleet(vec![Arc::clone(&far)]);
+        let copy = Ask::CopyBrief(look::Scope::WholeMachine);
+        let here = fleet.answer(&copy, &Name::fit("desk")).expect("reply");
+        assert_eq!(here.note.as_str(), "Nothing to copy yet");
+        assert!(fleet.answer(&copy, &Name::fit("far")).expect("reply").note.as_str().contains("far didn't answer"));
+
+        let (near_end, far_end) = UnixStream::pair().expect("pair");
+        lock(&far.link).stream = Some(near_end);
+        let listening = Arc::clone(&far);
+        thread::spawn(move || {
+            let asked = BufReader::new(far_end).lines().next().expect("line").expect("text");
+            assert!(asked.contains("CopyBrief"), "{asked}");
+            listening.hear(r#"{"reply":{"note":"Copied over there","copy":"text"}}"#);
+        });
+        assert_eq!(fleet.answer(&copy, &Name::fit("far")).expect("reply").copy.as_deref(), Some("text"));
+    }
+
+    #[test]
+    fn one_machine_with_two_names_is_there_once() {
+        let mut finder = Finder {
+            hosts: Arc::default(),
+            tunnels: Listeners::default(),
+            here: Name::fit("desk"),
+            labels: BTreeSet::new(),
+            machines: BTreeSet::from(["me".to_owned()]),
+        };
+        assert!(finder.new_one("my own name", "me").is_none());
+        assert!(finder.new_one("far", "aaaa-1").is_some());
+        assert!(finder.new_one("far too", "aaaa-1").is_none());
+        assert_eq!(finder.new_one("desk", "bbbb-2").expect("another").name.as_str(), "bbbb desk");
+    }
+}

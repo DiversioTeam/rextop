@@ -42,6 +42,13 @@ fn now() -> i64 {
     jiff::Timestamp::now().as_second()
 }
 
+/// What this machine is called.
+#[must_use]
+pub fn machine_name() -> String {
+    let name = sysinfo::System::host_name().unwrap_or_default();
+    name.split('.').next().unwrap_or_default().to_owned()
+}
+
 impl Collector {
     /// Gets ready.
     ///
@@ -128,9 +135,7 @@ impl Collector {
         }
         let temp = self.temp(&processes);
         let (memory, swap_kb) = self.processes.memory();
-        let name = sysinfo::System::host_name().unwrap_or_default();
-        let name = name.split('.').next().unwrap_or_default().to_owned();
-        Reading { now: now(), name, memory, swap_kb, processes, rex_started, tabs, temp }
+        Reading { now: now(), name: machine_name(), memory, swap_kb, processes, rex_started, tabs, temp }
     }
 }
 
@@ -170,24 +175,23 @@ impl Latest {
     #[must_use]
     pub fn answer(&self, ask: &Ask) -> Reply {
         let say = |note| Reply { note, copy: None };
+        // The owner may be looking from another machine.
+        let here = look::Name::fit(&machine_name());
+        let here = here.as_str();
         match ask {
             Ask::Start(agent, scope) => say(match self.start(*agent, scope) {
-                Some(()) => words!(Fact, "Opened in a new tab. It will ask you before changing anything"),
+                Some(()) => words!(Fact, "New tab on {}. It will ask you before changing anything", here),
                 None => words!(Fact, "Rex could not open a new tab"),
             }),
             Ask::CopyBrief(scope) => {
                 let copy = self.brief(scope);
                 Reply {
-                    note: if copy.is_some() {
-                        words!(Fact, "Brief copied. Paste it into any agent on this machine")
-                    } else {
-                        words!(Fact, "Nothing to copy yet")
-                    },
+                    note: if copy.is_some() { words!(Fact, "Brief copied. Paste it into any agent on {}", here) } else { words!(Fact, "Nothing to copy yet") },
                     copy,
                 }
             }
             Ask::GoToTab(id) => say(match self.show(*id) {
-                Some(()) => words!(Fact, "Rex is showing that tab"),
+                Some(()) => words!(Fact, "Rex on {} is showing that tab", here),
                 None => words!(Fact, "Rex could not show that tab"),
             }),
             Ask::NextMachine | Ask::Quit => say(words!(Fact, "There is only one machine")),

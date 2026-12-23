@@ -31,6 +31,16 @@ copy the brief, or print it:
 rextop --brief
 ```
 
+## All your machines
+
+rextop also shows the other machines in `rex hosts`. Their names and state are at the
+top right, and `tab` goes to the next one. What you do there happens there: the agent
+opens in a tab on that machine.
+
+Install the same version of rextop on each machine. There is nothing else to set up. It
+starts itself there through Rex while you look and ends a minute after you stop. A
+machine that stops answering shows when it was last seen, and nothing else.
+
 ## Install
 
 ```sh
@@ -48,6 +58,7 @@ rextop
 | `enter` | open |
 | `c` | clean up |
 | `h` | history |
+| `tab` | next machine |
 | `q` | quit |
 
 ## Leave it open
@@ -58,16 +69,18 @@ agent starts, stops or waits.
 
 ## What it keeps
 
-Everything stays on your machine, in `~/.local/state/rextop`, readable only by you:
+Each machine keeps its own in `~/.local/state/rextop`, readable only by you:
 free memory and the largest items for 7 days, and the briefs you gave to agents. The
 briefs hold names of tabs, folders and files, so an agent you start sees those too.
+When you look at another machine, Rex carries what is on screen between the two. It is
+not saved where you look.
 
 ## Systems
 
 | | |
 | --- | --- |
 | Linux, macOS | Used every day |
-| Windows, FreeBSD | It compiles. Nobody has used it there yet, so expect gaps |
+| Windows, FreeBSD | It compiles. Nobody has used it there yet, so expect gaps. Windows shows only itself |
 
 Temporary files only count where the temporary folder is held in memory, which is
 common on Linux.

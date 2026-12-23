@@ -1,5 +1,6 @@
 //! Every piece of text on screen has a length limit and uses plain words.
 
+use serde::{Deserialize, Deserializer, Serialize};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
@@ -72,8 +73,15 @@ fn plain(text: &str) -> String {
 macro_rules! kinds {
     ($($(#[$doc:meta])* $name:ident = $limit:literal;)*) => {$(
         $(#[$doc])*
-        #[derive(Clone, Debug, PartialEq, Eq)]
+        #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
         pub struct $name(String);
+
+        /// From rextop on another machine. Its text can't draw or be too long either.
+        impl<'de> Deserialize<'de> for $name {
+            fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+                String::deserialize(from).map(|text| Self::checked(&text))
+            }
+        }
 
         impl $name {
             /// The most characters it may have.

@@ -1,5 +1,6 @@
 //! The terminal itself. Drawing never waits for anything but a key or a new fact.
 
+use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -12,19 +13,20 @@ use ratatui::backend::Backend;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use ratatui::crossterm::execute;
 use ratatui::crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate};
+use serde::{Deserialize, Serialize};
 use terminal_colorsaurus::{QueryOptions, ThemeMode, theme_mode};
 
 use crate::facts::Facts;
 use crate::keys::{Ask, Key, View};
 use crate::paint::Theme;
 use crate::screens::first_look;
-use crate::words::Fact;
+use crate::words::{Fact, Name};
 
 /// Rows are sorted again after this long without a key.
 const SETTLE: Duration = Duration::from_secs(120);
 
 /// What the app says back.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Reply {
     /// One line for the owner.
     pub note: Fact,
@@ -119,15 +121,18 @@ pub(crate) fn drive<B: Backend>(
     theme: Theme,
     news: &Receiver<News>,
     newest: &Newest,
-    asks: &Sender<Ask>,
+    asks: &Sender<(Ask, Name)>,
     mut around: impl FnMut(bool) -> io::Result<()>,
 ) -> io::Result<usize>
 where
     B::Error: Send + Sync + 'static,
 {
-    let (mut view, mut facts, mut draws, mut dirty) = (View::default(), None::<Box<Facts>>, 0, true);
+    // One view for each machine: a mark on one means nothing on another.
+    let (mut views, mut facts, mut draws, mut dirty) = (BTreeMap::<String, View>::new(), None::<Box<Facts>>, 0, true);
+    let on = |facts: Option<&Facts>| facts.map_or_else(String::new, |facts| facts.machine.name.as_str().to_owned());
     let (mut last_key, mut received) = (Instant::now(), SystemTime::now());
     loop {
+        let view = views.entry(on(facts.as_deref())).or_default();
         if dirty {
             around(true)?;
             terminal
@@ -152,6 +157,7 @@ where
         }
         // Everything that is already waiting goes into one draw.
         for item in first.into_iter().chain(news.try_iter()) {
+            let view = views.entry(on(facts.as_deref())).or_default();
             match item {
                 News::Key(pressed) => {
                     (last_key, dirty) = (Instant::now(), true);
@@ -161,7 +167,8 @@ where
                     };
                     match ask {
                         Some(Ask::Quit) => return Ok(draws),
-                        Some(ask) => asks.send(ask).unwrap_or_default(),
+                        // With the machine on screen, because another one may be there by the time this is done.
+                        Some(ask) => asks.send((ask, facts.as_ref().map_or_else(|| Name::fit(""), |facts| facts.machine.name.clone()))).unwrap_or_default(),
                         None => {}
                     }
                 }
@@ -193,15 +200,20 @@ where
 /// Shows the screens until the owner quits.
 ///
 /// `collect` and `answer` run in the background and may take as long as they need. `pause` is the rest between two
-/// collections.
+/// collections. `answer` gets what the owner asked for and the machine on screen. Without a reply, it shows new facts at once.
 ///
 /// # Errors
 /// When the terminal can't be read or drawn.
-pub fn run(pause: Duration, mut collect: impl FnMut() -> Facts + Send + 'static, mut answer: impl FnMut(Ask) -> Reply + Send + 'static) -> io::Result<()> {
+pub fn run(
+    pause: Duration,
+    mut collect: impl FnMut() -> Facts + Send + 'static,
+    mut answer: impl FnMut(Ask, Name) -> Option<Reply> + Send + 'static,
+) -> io::Result<()> {
     let theme = theme(std::env::var_os("NO_COLOR").as_deref());
     let mut terminal = ratatui::try_init().inspect_err(|_| ratatui::restore())?;
     let (send, news) = channel();
     let (asks, asked) = channel();
+    let (hurry, hurried) = channel();
     let (keys, facts) = (send.clone(), send.clone());
     let newest = Newest::default();
     let slot = Arc::clone(&newest);
@@ -213,12 +225,18 @@ pub fn run(pause: Duration, mut collect: impl FnMut() -> Facts + Send + 'static,
             if !waiting && facts.send(News::Facts).is_err() {
                 return;
             }
-            thread::sleep(pause);
+            if hurried.recv_timeout(pause) == Err(RecvTimeoutError::Disconnected) {
+                return;
+            }
         }
     });
     thread::spawn(move || {
-        for ask in asked {
-            if send.send(News::Answer(answer(ask))).is_err() {
+        for (ask, machine) in asked {
+            let sent = match answer(ask, machine) {
+                Some(reply) => send.send(News::Answer(reply)).is_ok(),
+                None => hurry.send(()).is_ok(),
+            };
+            if !sent {
                 return;
             }
         }

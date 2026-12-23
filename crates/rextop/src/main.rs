@@ -13,19 +13,36 @@ const HELP: &str = "rextop shows what your coding agents left behind in memory, 
     rextop --sample    open it with invented data
     rextop --version   print the version
 
+Press tab to see the other machines Rex knows. Each one needs this version of rextop.
+
 It only looks: it never stops, closes or deletes anything.";
 
 fn main() -> std::io::Result<()> {
     match std::env::args().nth(1).as_deref() {
         None => {
             let mut collector = Collector::new()?;
-            let (latest, listeners) = (collector.latest(), collector.listeners());
-            let result = look::run(MEMORY_EVERY, move || collector.collect(), move |ask| latest.answer(&ask));
+            let listeners = collector.listeners();
+            #[cfg(unix)]
+            let result = {
+                let fleet = rextop::fleet::Fleet::new(&collector);
+                let (tunnels, screen) = (fleet.tunnels(), fleet.clone());
+                let result = look::run(MEMORY_EVERY, move || screen.facts(collector.collect()), move |ask, machine| fleet.answer(&ask, &machine));
+                tunnels.end();
+                result
+            };
+            // Rex can't carry a socket to Windows.
+            #[cfg(not(unix))]
+            let result = {
+                let latest = collector.latest();
+                look::run(MEMORY_EVERY, move || collector.collect(), move |ask, _| Some(latest.answer(&ask)))
+            };
             listeners.end();
             result
         }
+        #[cfg(unix)]
+        Some("--serve") => rextop::serve::serve(),
         Some("--sample") => {
-            let reply = |_| Reply { note: words!(Fact, "This is sample data, so nothing happens"), copy: None };
+            let reply = |_, _| Some(Reply { note: words!(Fact, "This is sample data, so nothing happens"), copy: None });
             look::run(Duration::from_secs(3600), sample::facts, reply)
         }
         Some("--brief") => {
