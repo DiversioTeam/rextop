@@ -18,6 +18,29 @@ never restarts, that adds up. rextop is for machines where agents run in
 
 Open an item to see what you would lose, and how to get it back.
 
+## Let your agent set it up
+
+Paste this into any coding agent on the machine:
+
+```text
+Set up rextop on this machine for me: https://github.com/DiversioTeam/rextop
+It shows what coding agents left behind in memory.
+
+1. Check that `rex` and `brew` are here. If one is missing, tell me and stop.
+2. Run `brew install diversioteam/tap/rextop`, or `brew upgrade diversioteam/tap/rextop` if it is
+   here already. Then read `rextop manual`.
+3. Teach every coding agent on this machine about it:
+   mkdir -p ~/.agents/skills/rextop ~/.claude/skills/rextop
+   rextop skill > ~/.agents/skills/rextop/SKILL.md
+   rextop skill > ~/.claude/skills/rextop/SKILL.md
+   Codex, Antigravity, OpenCode and Pi read the first, Claude Code the second. If I use another
+   agent, look up where it reads skills or instructions, and ask me before you change that file.
+4. Run `rextop status` and `rextop machines`. Tell me in a few lines what you installed, which
+   agents know about it now, and how my memory looks.
+
+Don't stop, close or delete anything. Agents that are already open need a new session to see it.
+```
+
 ## Cleaning up
 
 rextop only looks. It never stops, closes or deletes anything.

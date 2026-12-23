@@ -71,7 +71,14 @@ fn look_at(machine: Option<&str>, look: Look) -> Result<String, Failure> {
             let text = rextop::fleet::look_at(name, look).map_err(|text| Failure(text, 1))?;
             // The brief was written over there, where an agent would be on that machine.
             let first = format!("This is about {name}, which is another machine than the one you run on. Do and check everything there, for example with");
-            Ok(if look == Look::Brief { format!("{first}\n`rex -S {name}`. Tabs, program numbers and paths below exist only there.\n\n{text}") } else { text })
+            Ok(if look == Look::Brief {
+                format!(
+                    "{first}\n`rex -S {name}`. Tabs, program numbers and paths below exist only there.\n\n{}",
+                    text.replace("`rextop brief`", &format!("`rextop brief --machine {name}`"))
+                )
+            } else {
+                text
+            })
         }
         #[cfg(not(unix))]
         Some(_) => Err(Failure("Other machines can't be seen from Windows".to_owned(), 1)),
@@ -138,6 +145,7 @@ fn run(words: &[String]) -> Result<(), Failure> {
             return Ok(look::run(Duration::from_secs(3600), sample::facts, reply)?);
         }
         "manual" => help::manual(),
+        "skill" => help::skill(),
         "version" => env!("CARGO_PKG_VERSION").to_owned(),
         _ => {
             let topic = options.rest.first().map(String::as_str);

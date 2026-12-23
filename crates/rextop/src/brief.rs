@@ -16,7 +16,7 @@ const STEPS: &str = "## What to do
      typed but not sent, background jobs, and uncommitted or unpushed changes in its folder.
    - Program: find out what it is, which project it belongs to and whether anything still uses it. Check its ports for live
      connections.
-   - Temporary files: check that nothing has them open, how old they are and that they hold no Git repository with work
+   - Temporary files: the paths below are examples, so find the full list first. Check that nothing has them open, how old they are and that they hold no Git repository with work
      that is nowhere else. Anything in use or changed in the last 12 hours stays. `/tmp/claude-*` belongs to sessions that can still be resumed.
 2. Show me one short numbered list: what it is in plain words, how much memory comes back, why you think it is finished and
    what I would lose. Split it into \"finished\", \"ask me\" and \"keep\". Then stop and wait for my answer.
@@ -106,7 +106,7 @@ pub fn brief(reading: &Reading, judged: &Judged, scope: &Scope) -> String {
                 .collect()
         }
         Scope::WholeMachine => {
-            text += "I picked nothing, so suggest what could go.\n\n";
+            text += "I did not pick anything myself. Suggest what could go.\n\n";
             judged.facts.items().iter().collect()
         }
     };

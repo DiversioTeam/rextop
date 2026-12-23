@@ -18,8 +18,9 @@ fn memory(memory: &Memory) -> Value {
 fn place(source: Option<&Source>, reading: &Reading) -> Value {
     match source {
         Some(Source::Tab(block)) => {
-            let agent = reading.tabs.as_ref().and_then(|tabs| tabs.get(block)?.agent.as_ref()).filter(|agent| !agent.resume.is_empty());
-            json!({"kind": "tab", "block": block, "resume": agent.map(|agent| json!({"folder": agent.folder, "command": agent.resume}))})
+            let tab = reading.tabs.as_ref().and_then(|tabs| tabs.get(block));
+            let agent = tab.and_then(|tab| tab.agent.as_ref()).filter(|agent| !agent.resume.is_empty());
+            json!({"kind": "tab", "block": block, "label": tab.map(|tab| &tab.label), "resume": agent.map(|agent| json!({"folder": agent.folder, "command": agent.resume}))})
         }
         Some(Source::Program(pid, started)) => json!({"kind": "program", "pid": pid, "started_at": started}),
         Some(Source::Temp(name, paths, old)) => json!({"kind": "files", "name": name, "paths": paths, "only_untouched": old}),
@@ -50,10 +51,12 @@ fn item(one: &Item, reading: &Reading, judged: &Judged) -> Value {
 #[must_use]
 pub fn status(reading: &Reading, judged: &Judged) -> Value {
     let (total, used) = reading.swap_kb;
+    let sum = |verdict| gb(judged.facts.items().iter().filter(|item| item.verdict() == verdict).map(Item::size_mb).sum());
     json!({
         "schema": "rextop.status", "version": 1, "taken_at": reading.now, "machine": reading.name, "system": std::env::consts::OS,
         "memory": memory(&reading.memory), "swap": {"used_gb": gb(units(used)), "total_gb": gb(units(total))},
         "news": judged.facts.news(), "rex_answered": reading.tabs.is_some(),
+        "totals_gb": {"likely_finished": sum(Verdict::LikelyFinished), "cant_tell": sum(Verdict::CantTell), "in_use": sum(Verdict::InUse)},
         "items": judged.facts.items().iter().map(|one| item(one, reading, judged)).collect::<Vec<_>>(),
     })
 }
@@ -81,7 +84,7 @@ pub fn machines_text(all: &[(String, bool, bool, Option<Memory>)]) -> String {
     let line = |(name, here, on, found): &(String, bool, bool, Option<Memory>)| {
         let state = match found {
             Some(memory) => format!("{:.1} GB free of {:.1}", gb(memory.free_mb), gb(memory.total_mb)),
-            None if *on => "on, but this version of rextop doesn't answer there".to_owned(),
+            None if *on => "on, but no answer from rextop. It is missing there, has another version, or no Rex session is open".to_owned(),
             None => "Rex doesn't answer there".to_owned(),
         };
         format!("{name}: {state}{}", if *here { " (this machine)" } else { "" })

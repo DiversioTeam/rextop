@@ -2,6 +2,8 @@
 
 const MANUAL: &str = include_str!("../../../docs/manual.md");
 
+const SKILL: &str = include_str!("../../../docs/skill.md");
+
 const SHORT: &str = "rextop shows what your coding agents left behind in memory, and what you can let go.
 
 Usage: rextop [COMMAND] [OPTIONS]
@@ -12,6 +14,7 @@ Usage: rextop [COMMAND] [OPTIONS]
   machines    This machine and the others Rex knows
   sample      Open the screen with invented data
   manual      The full manual, inside this program
+  skill       A skill file that teaches an agent when to use rextop
   help        This text, or the help of one command
   version     The version
 
@@ -24,7 +27,7 @@ rextop only looks: it never stops, closes or deletes anything of yours.
 Exit status: 0 it worked, 1 it failed, 2 no such command or no terminal.";
 
 /// Every command, how to use it and what it does.
-const COMMANDS: [(&str, &str, &str); 7] = [
+const COMMANDS: [(&str, &str, &str); 8] = [
     (
         "status",
         "rextop status [--machine NAME] [--json]",
@@ -33,6 +36,8 @@ finished, what you would lose and how to get it back. Takes a few seconds. Chang
 
   --machine NAME   Look at another machine. `rextop machines` lists the names
   --json           Print JSON. `rextop manual` explains every field
+
+Asking another machine starts rextop there for a minute. Nothing else happens on it.
 
 Example: rextop status --machine studio --json",
     ),
@@ -44,6 +49,8 @@ limits, then the list. Changes nothing. The agent still has to ask before it doe
 
   --machine NAME   For another machine. Tabs, numbers and paths in it belong to that machine
 
+Asking another machine starts rextop there for a minute. Nothing else happens on it.
+
 Example: rextop brief",
     ),
     (
@@ -54,10 +61,21 @@ and its memory. Takes up to 25 seconds when one doesn't answer.
 
   --json           Print JSON
 
+Asking another machine starts rextop there for a minute. Nothing else happens on it.
+
 Example: rextop machines --json",
     ),
     ("sample", "rextop sample", "Opens the screen with invented data. Needs a terminal."),
     ("manual", "rextop manual", "Prints the full manual. It is inside this program, so it fits this version."),
+    (
+        "skill",
+        "rextop skill",
+        "Prints a skill file that tells an agent when and how to use rextop. It writes nothing itself.
+Save it as rextop/SKILL.md in ~/.agents/skills (Codex, Antigravity, OpenCode, Pi) and in
+~/.claude/skills (Claude Code). It points to the help, so it needs no change after an update.
+
+Example: rextop skill > ~/.agents/skills/rextop/SKILL.md",
+    ),
     ("help", "rextop help [COMMAND]", "Prints the short help, or the help of one command. COMMAND --help does the same."),
     ("version", "rextop version", "Prints the version."),
 ];
@@ -66,6 +84,12 @@ Example: rextop machines --json",
 #[must_use]
 pub fn manual() -> String {
     format!("rextop {}\n\n{}", env!("CARGO_PKG_VERSION"), MANUAL.trim_end())
+}
+
+/// The skill file for agents.
+#[must_use]
+pub fn skill() -> String {
+    SKILL.trim_end().to_owned()
 }
 
 /// The short help, or the help of one command if there is such a command.
@@ -88,6 +112,14 @@ mod tests {
             assert!(MANUAL.contains(&format!("`{usage}`")), "the manual says something else about {usage}");
         }
         assert!(SHORT.lines().chain(COMMANDS.iter().flat_map(|(.., text)| text.lines())).all(|line| line.len() <= 100));
+    }
+
+    #[test]
+    fn the_skill_names_only_commands_that_exist() {
+        assert!(SKILL.starts_with("---\nname: rextop\ndescription: "));
+        for command in SKILL.split("`rextop ").skip(1).filter_map(|rest| rest.split([' ', '`']).next()) {
+            assert!(help(Some(command)).is_some(), "{command}");
+        }
     }
 
     /// The names of all fields, at every depth, of the first thing in each list.
