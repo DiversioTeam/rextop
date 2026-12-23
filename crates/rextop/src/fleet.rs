@@ -1,6 +1,6 @@
 //! The owner's other machines. Rex knows them and carries the connection. Each one judges itself, see `serve`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead as _, BufReader, Lines};
 use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
@@ -42,7 +42,8 @@ struct Link {
     seen: Option<(Facts, SystemTime)>,
     /// To ask for something. `None` while there is no connection.
     stream: Option<UnixStream>,
-    reply: Option<(u64, mpsc::Sender<Answer>)>,
+    /// Who waits for which answer.
+    waiting: BTreeMap<u64, mpsc::Sender<Answer>>,
     /// Counts the questions, so a late answer isn't taken for the next one.
     asked: u64,
 }
@@ -76,8 +77,8 @@ impl Host {
         } else if let (Ok(memory), Some((facts, heard))) = (serde_json::from_value::<Memory>(message["memory"].take()), &mut link.seen) {
             facts.remember(memory);
             *heard = SystemTime::now();
-        } else if let (Ok(reply), Some((id, waiting))) = (serde_json::from_value(message["reply"].take()), &link.reply)
-            && message["id"] == *id
+        } else if let Ok(reply) = serde_json::from_value(message["reply"].take())
+            && let Some(waiting) = message["id"].as_u64().and_then(|id| link.waiting.remove(&id))
         {
             waiting.send((reply, Place::receive(&message["place"]))).unwrap_or_default();
         }
@@ -126,7 +127,8 @@ impl Host {
             self.hear(&line);
         }
         let mut link = lock(&self.link);
-        (link.stream, link.reply) = (None, None);
+        link.stream = None;
+        link.waiting.clear();
     }
 
     /// Keeps the connection for as long as rextop runs.
@@ -153,8 +155,7 @@ impl Host {
     /// Shows a tab of that machine in the Rex app the owner is looking at now. Only when there is no doubt which app that is.
     fn bring(&self, place: &Place) -> Option<()> {
         let block = std::env::var("REX_BLOCK").ok()?;
-        let label = only_app(&Rex::ClientsOf(&block).ask()?, None)?.0;
-        let app = only_app(&Rex::Clients.ask_on(&self.label)?, Some(&label))?.1;
+        let app = same_app(&Rex::ClientsOf(&block).ask()?, &Rex::Clients.ask_on(&self.label)?)?;
         Rex::ShowIn(&app, &place.session, &place.window).run_on(&self.label).map(|_| ())
     }
 
@@ -176,18 +177,32 @@ impl Host {
         link.asked += 1;
         let id = link.asked;
         say(link.stream.as_ref()?, &json!({"ask": ask, "id": id})).ok()?;
-        link.reply = Some((id, send));
+        link.waiting.insert(id, send);
         drop(link);
         receive.recv_timeout(ANSWER).ok()
     }
 }
 
-/// The name and ID of the one Rex app in this list, or of the one with this name.
-fn only_app(clients: &Value, name: Option<&str>) -> Option<(String, String)> {
-    let apps = clients["clients"].as_array()?.iter().filter(|client| client["info"]["kind"] == "app" && client["connection_state"] == "connected");
-    let mut apps = apps.filter_map(|app| Some((app["info"]["label"].as_str()?.to_owned(), app["client_id"].as_str()?.to_owned())));
-    let app = apps.by_ref().find(|(label, _)| name.is_none_or(|name| name == label))?;
-    apps.all(|(label, _)| name.is_some_and(|name| name != label)).then_some(app)
+/// The ID over there of the one Rex app that shows this session here. `None` when in doubt: names of apps can repeat, and
+/// a tab must never open in front of somebody else.
+fn same_app(here: &Value, there: &Value) -> Option<String> {
+    let of = |clients: &Value, kind: &str| -> Vec<Value> {
+        let connected = |client: &&Value| client["info"]["kind"] == kind && client["connection_state"] == "connected";
+        clients["clients"].as_array().into_iter().flatten().filter(connected).cloned().collect()
+    };
+    let apps = of(here, "app");
+    let [app] = apps.as_slice() else { return None };
+    // An app on this machine comes from where our own question came from. It is in the list too.
+    let own: Vec<Value> = of(there, "cli").iter().map(|client| client["principal"]["node"].clone()).collect();
+    let node = &app["principal"]["node"];
+    let same = |other: &&Value| {
+        let its = &other["principal"]["node"];
+        other["info"]["label"] == app["info"]["label"] && its.is_string() && if node.is_string() { its == node } else { own.contains(its) }
+    };
+    let apps = of(there, "app");
+    let mut found = apps.iter().filter(same);
+    let id = found.next()?["client_id"].as_str()?.to_owned();
+    found.next().is_none().then_some(id)
 }
 
 /// The machines Rex knows, without this one, and each only once however many names it has.
@@ -469,14 +484,17 @@ mod tests {
 
     #[test]
     fn a_tab_is_only_shown_in_an_app_we_are_sure_about() {
-        let app = |label: &str, id: &str| json!({"client_id": id, "info": {"kind": "app", "label": label}, "connection_state": "connected"});
-        let all = json!({"clients": [app("laptop", "a"), {"client_id": "x", "info": {"kind": "cli"}, "connection_state": "connected"}, app("phone", "b")]});
-        let id = |clients: &Value, name| only_app(clients, name).map(|(_, id)| id);
-        assert_eq!(id(&all, Some("phone")).as_deref(), Some("b"));
-        assert_eq!(id(&all, Some("laptop")).as_deref(), Some("a"));
-        assert_eq!(id(&all, None), None, "two apps look at this session");
-        assert_eq!(id(&json!({"clients": [app("laptop", "a")]}), None).as_deref(), Some("a"));
-        assert_eq!(id(&json!({"clients": [app("laptop", "a"), app("laptop", "b")]}), Some("laptop")), None, "two with one name");
+        let client = |kind: &str, label: &str, id: &str, node: Value| json!({"client_id": id, "info": {"kind": kind, "label": label}, "principal": {"node": node}, "connection_state": "connected"});
+        let list = |clients: &[Value]| json!({"clients": clients});
+        let here = list(&[client("app", "laptop", "1", Value::Null), client("cli", "", "2", Value::Null)]);
+        let (mine, asking) = (client("app", "laptop", "a", "home".into()), client("cli", "", "c", "home".into()));
+        let phone = client("app", "phone", "p", "phone".into());
+        assert_eq!(same_app(&here, &list(&[mine.clone(), asking.clone(), phone])).as_deref(), Some("a"));
+        assert_eq!(same_app(&here, &list(&[client("app", "laptop", "b", "work".into()), asking.clone()])), None, "a namesake on another machine");
+        assert_eq!(same_app(&here, &list(&[mine.clone(), mine.clone(), asking.clone()])), None, "two of them");
+        let far = list(&[client("app", "laptop", "1", "home".into())]);
+        assert_eq!(same_app(&far, &list(&[mine.clone()])).as_deref(), Some("a"), "the app is on a third machine");
+        assert_eq!(same_app(&list(&[mine.clone(), mine.clone()]), &list(&[mine, asking])), None, "two apps look at this session");
         let place = Place { session: "s".into(), window: "w".into() };
         assert_eq!(Place::receive(&place.send()), Some(place));
         assert_eq!(Place::receive(&Value::Null), None, "an older rextop doesn't say");
@@ -513,6 +531,9 @@ mod tests {
             let asked = BufReader::new(far_end).lines().next().expect("line").expect("text");
             assert!(asked.contains("CopyBrief"), "{asked}");
             listening.hear(r#"{"reply":{"note":"An older answer","copy":"wrong"},"id":0}"#);
+            // Something else is asked before the first answer is here.
+            let (send, _other) = mpsc::channel();
+            lock(&listening.link).waiting.insert(99, send);
             let id = &serde_json::from_str::<Value>(&asked).expect("json")["id"];
             listening.hear(&json!({"reply": {"note": "Copied over there", "copy": "text"}, "id": id}).to_string());
         });

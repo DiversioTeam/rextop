@@ -491,7 +491,8 @@ fn no_key_reaches_the_machine_that_was_left() {
             press(&switch);
             press(&[Key::Char('c'), Key::Char('1')]);
             thread::sleep(Duration::from_millis(50));
-            // One more reading of the old machine was already on its way.
+            // The reply to something asked before, and one more reading of the old machine.
+            send.send(News::Answer(crate::Reply { note: words!(Fact, "Brief copied"), copy: None }, false)).expect("open");
             give("atlas");
             send.send(News::Facts).expect("open");
             press(&[Key::Char('c'), Key::Char('1')]);

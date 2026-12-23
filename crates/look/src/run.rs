@@ -71,7 +71,8 @@ pub(crate) enum News {
     Resized,
     /// There are new facts to pick up.
     Facts,
-    Answer(Reply),
+    /// The reply, and whether it was about going to another machine.
+    Answer(Reply, bool),
     Failed(io::Error),
 }
 
@@ -131,13 +132,30 @@ const TICK: Duration = Duration::from_secs(20);
 
 /// The age of the facts by the wall clock, because other clocks stop while a laptop sleeps. Facts from another machine can
 /// already be old when they arrive.
-fn grow_old(facts: &mut Facts, (received, old_then): (SystemTime, u64)) -> bool {
-    let minutes = old_then.saturating_add(received.elapsed().map_or(0, |age| age.as_secs() / 60));
-    let changed = minutes >= 2 && facts.machine.memory.minutes_old != minutes;
-    if changed {
-        facts.machine.memory.minutes_old = minutes;
+struct Received {
+    at: SystemTime,
+    /// Of the machine on screen, then of the others.
+    ages: Vec<u64>,
+}
+
+impl Received {
+    fn now(facts: &Facts) -> Self {
+        let others = facts.machine.others.iter().map(|other| other.memory.minutes_old);
+        Self { at: SystemTime::now(), ages: std::iter::once(facts.machine.memory.minutes_old).chain(others).collect() }
     }
-    changed
+
+    fn grow_old(&self, facts: &mut Facts) -> bool {
+        let passed = self.at.elapsed().map_or(0, |age| age.as_secs() / 60);
+        let all = std::iter::once(&mut facts.machine.memory).chain(facts.machine.others.iter_mut().map(|other| &mut other.memory));
+        let mut changed = false;
+        for (memory, then) in all.zip(&self.ages) {
+            let minutes = then.saturating_add(passed);
+            if minutes >= 2 && memory.minutes_old != minutes {
+                (memory.minutes_old, changed) = (minutes, true);
+            }
+        }
+        changed
+    }
 }
 
 /// For another machine to come on screen. After that, keys work again on the one that is still there.
@@ -159,7 +177,7 @@ where
     // One view for each machine: a mark on one means nothing on another.
     let (mut views, mut facts, mut draws, mut dirty) = (BTreeMap::<String, View>::new(), None::<Box<Facts>>, 0, true);
     let on = |facts: Option<&Facts>| facts.map_or_else(String::new, |facts| facts.machine.name.as_str().to_owned());
-    let (mut last_key, mut received) = (Instant::now(), (SystemTime::now(), 0));
+    let (mut last_key, mut received) = (Instant::now(), Received { at: SystemTime::now(), ages: vec![] });
     // Another machine was asked for. Until it is here, no key may reach the one that is still on screen.
     let mut switching = None::<Instant>;
     loop {
@@ -184,13 +202,16 @@ where
         };
         // Before any key, so nobody acts on facts from before a nap.
         if let Some(facts) = &mut facts {
-            dirty |= grow_old(facts, received);
+            dirty |= received.grow_old(facts);
         }
         // Everything that is already waiting goes into one draw.
         for item in first.into_iter().chain(news.try_iter()) {
             let view = views.entry(on(facts.as_deref())).or_default();
             match item {
-                News::Key(pressed) if pressed != Key::Char('q') && switching.is_some_and(|since| since.elapsed() < SWITCH) => {}
+                News::Key(pressed) if pressed != Key::Char('q') && switching.is_some_and(|since| since.elapsed() < SWITCH) => {
+                    view.say(crate::words!(Fact, "One moment, going to the other machine"));
+                    dirty = true;
+                }
                 News::Key(pressed) => {
                     (last_key, dirty) = (Instant::now(), true);
                     let ask = match &facts {
@@ -210,7 +231,7 @@ where
                 News::Resized => dirty = true,
                 News::Facts => {
                     let Some(new) = newest.lock().unwrap_or_else(PoisonError::into_inner).take() else { continue };
-                    received = (SystemTime::now(), new.machine.memory.minutes_old);
+                    received = Received::now(&new);
                     if facts.as_ref() != Some(&new) {
                         if last_key.elapsed() > SETTLE {
                             view.settle();
@@ -228,11 +249,14 @@ where
                         dirty = true;
                     }
                 }
-                News::Answer(reply) => {
+                News::Answer(reply, switched) => {
                     if let Some(text) = reply.copy {
                         execute!(io::stdout(), CopyToClipboard::to_clipboard_from(text))?;
                     }
-                    switching = None;
+                    // Any other reply is about something asked before.
+                    if switched {
+                        switching = None;
+                    }
                     view.say(reply.note);
                     dirty = true;
                 }
@@ -281,8 +305,9 @@ pub fn run(
         for (ask, machine) in asked {
             let (answer, send, hurry) = (Arc::clone(&answer), send.clone(), hurry.clone());
             // Each on its own, so a machine that is slow to answer doesn't hold up the way to another.
+            let switches = ask.switches();
             thread::spawn(move || match answer(ask, machine) {
-                Some(reply) => send.send(News::Answer(reply)).is_ok(),
+                Some(reply) => send.send(News::Answer(reply, switches)).is_ok(),
                 None => hurry.send(()).is_ok(),
             });
         }
@@ -302,12 +327,13 @@ mod tests {
     #[test]
     fn facts_grow_old_by_themselves() {
         let mut facts = crate::sample_for_tests::facts();
-        assert!(!grow_old(&mut facts, (SystemTime::now(), 0)));
-        assert!(grow_old(&mut facts, (SystemTime::now() - Duration::from_secs(45 * 60), 0)));
-        assert_eq!(facts.machine.memory.minutes_old, 45);
+        let ago = |minutes: u64, ages: &[u64]| Received { at: SystemTime::now() - Duration::from_secs(minutes * 60), ages: ages.to_vec() };
+        assert!(!Received::now(&facts).grow_old(&mut facts));
+        assert!(ago(45, &[0, 0]).grow_old(&mut facts));
+        assert_eq!((facts.machine.memory.minutes_old, facts.machine.others[0].memory.minutes_old), (45, 45), "the others grow old too");
         for (old_then, nap, now) in [(120, 5, 125), (1, 1, 2)] {
             facts.machine.memory.minutes_old = old_then;
-            assert!(grow_old(&mut facts, (SystemTime::now() - Duration::from_secs(nap * 60), old_then)));
+            assert!(ago(nap, &[old_then, 0]).grow_old(&mut facts));
             assert_eq!(facts.machine.memory.minutes_old, now, "it was already old when it arrived");
         }
     }

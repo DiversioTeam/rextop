@@ -326,7 +326,7 @@ fn machine_block(one: &Other, own: bool, here: bool, width: usize) -> [Line; 4] 
             }
         }
         if one.holds[0] + one.holds[1] == 0 {
-            about = about.add(Tone::Dim, "Nothing to clean up");
+            about = about.add(Tone::Dim, "Nothing found so far");
         }
     } else {
         about = about.add(Tone::Dim, "Not answering");
