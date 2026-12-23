@@ -1,5 +1,7 @@
 
-  atlas  ● 30 GB free              studio ●
+▌ atlas    ● 30 GB free
+  studio   ● 21 GB free
+  attic    rextop doesn't answer
 
   █████████████████████████████████████████
 
@@ -18,14 +20,14 @@
   In use  ▸                         13.5 GB
 
 
-
-
   ✓ 1 marked, 3.9 GB
-  space mark   enter open   c clean up
+  space mark   c clean up   tab machine
 
 === colors ===
 
-  .....  G GG GG GGGG              dddddd G
+G .....    G GG GG GGGG
+  dddddd   G GG GG GGGG
+  ddddd    dddddd ddddddd dddddd
 
   GGGAAAAAAAAABBBBBBBBBffffffffffffffffffff
 
@@ -44,7 +46,5 @@ G G ... ...........                  ... ..
   BB BBB  d                         BBBB BB
 
 
-
-
   G G GGGGGGG GGG GG
-  ..... dddd   ..... dddd   . ddddd dd
+  ..... dddd   . ddddd dd   ... ddddddd

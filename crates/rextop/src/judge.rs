@@ -397,11 +397,12 @@ impl Judge<'_> {
             let lose = words!(Fact, "What is open in it");
             let back = words!(Fact, "Open it again");
             if shared {
-                let pages: Vec<u64> = lot.all.iter().filter(|process| process.command.contains("--type=renderer")).map(|process| process.kb).collect();
-                let largest = pages.iter().max().copied().unwrap_or(0);
-                let largest = units(largest);
+                // One page can have several of these processes, and extensions have some too. So they say how large a page is,
+                // but not how many there are.
+                let page = |process: &&&Process| process.command.contains("--type=renderer") && !process.command.contains("--extension-process");
+                let largest = units(lot.all.iter().filter(page).map(|process| process.kb).max().unwrap_or(0));
                 let largest = if largest >= 1000 { format!("{}.{} GB", largest / 1000, largest % 1000 / 100) } else { format!("{largest} MB") };
-                let why = words!(Why, "{}, largest {}", plural(pages.len(), "page", "pages"), largest);
+                let why = words!(Why, "largest page {}", largest);
                 let case = Case::cant_tell(words!(Fact, "Which pages are still needed"), lose, back)
                     .needed(words!(Fact, "Agents can use this browser and its sign-ins"));
                 self.items.push(Item::new(id(("app", name)), Name::fit(name), units(lot.kb()), why, words!(Fact, "A browser that agents can use"), case));
@@ -409,7 +410,9 @@ impl Judge<'_> {
                 let case = Case::in_use(words!(Fact, "It is open"), lose, back);
                 open.push(Item::new(id(("app", name)), Name::fit(name), units(lot.kb()), words!(Why, "open"), words!(Fact, "An app"), case));
             }
-            if let Some(root) = lot.all.iter().min_by_key(|process| process.started) {
+            // The one that started the others. Many start in the same second, so the time alone doesn't tell.
+            let started_by_another = |process: &Process| lot.all.iter().any(|other| other.pid == process.parent);
+            if let Some(root) = lot.all.iter().min_by_key(|process| (started_by_another(process), process.started)) {
                 self.sources.insert(id(("app", name)), Source::Program(root.pid, root.started));
             }
         }
@@ -604,6 +607,27 @@ mod tests {
         assert_eq!(sizes(false), 29_000, "and none is counted twice or lost");
         assert_eq!(rows(&reading).iter().find(|row| row.0 == "Site").map(|row| row.1), Some(25_000));
         assert_eq!(rows(&reading).iter().find(|row| row.0 == "server.js").map(|row| row.1), Some(2_000));
+    }
+
+    #[test]
+    fn a_browser_is_the_program_itself_and_not_one_of_its_helpers() {
+        let chrome = |pid, kb, options: &str| {
+            let mut one = program(pid, if pid == 400 { 10 } else { 400 }, "chrome", &format!("chrome --remote-debugging-port=1 {options}"), Some("a"));
+            one.kb = kb;
+            one
+        };
+        let programs = vec![
+            program(10, 1, "systemd", "systemd --user", None),
+            chrome(390, 700_000, "--type=gpu-process"),
+            program(395, 400, "cat", "cat", Some("a")),
+            chrome(400, 500_000, ""),
+            chrome(401, 1_500_000, "--type=renderer"),
+            chrome(402, 9_000_000, "--type=renderer --extension-process"),
+        ];
+        let judged = judge(&reading(programs, vec![]), History::default());
+        let item = judged.facts.items().iter().find(|item| item.name().as_str() == "Chrome").expect("Chrome");
+        assert!(serde_json::to_string(item).expect("json").contains("\"largest page 1.4 GB\""));
+        assert!(matches!(judged.sources[&item.id()], Source::Program(400, _)), "ending a helper breaks every page");
     }
 
     #[test]

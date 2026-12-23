@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Records docs/demo.cast and docs/demo.gif with the invented sample data, at the pace of a person.
+"""Records the pictures in the README at the pace of a person.
+
+demo      rextop itself, with its invented sample data
+clean-up  rextop, then a replay of what an agent answered to such a brief, with every name changed
 
 Needs asciinema and agg. Usage: scripts/record-demo PATH_TO_REXTOP
 """
@@ -7,24 +10,64 @@ Needs asciinema and agg. Usage: scripts/record-demo PATH_TO_REXTOP
 import json
 import os
 import pty
+import re
 import select
 import subprocess
 import sys
 import time
 
-COLUMNS, ROWS = 92, 30
-UP, DOWN, SPACE, ENTER, ESCAPE = "\x1b[A", "\x1b[B", " ", "\r", "\x1b"
+COLUMNS, ROWS = 100, 34
+UP, DOWN, SPACE, ENTER, ESCAPE, TAB = "\x1b[A", "\x1b[B", " ", "\r", "\x1b", "\t"
 # What to press, and how long someone looks at the result.
-STEPS = [
-    ("", 4.5),
-    (DOWN, 0.7), (DOWN, 0.6), (DOWN, 1.4),
-    (ENTER, 6.0), (ESCAPE, 1.4),
-    (UP, 0.6), (UP, 0.5), (UP, 1.0),
-    (SPACE, 1.2), (DOWN, 0.8), (SPACE, 2.2),
-    ("h", 4.5), (ESCAPE, 1.5),
-    ("c", 6.0), (ESCAPE, 1.8),
-    ("q", 0.5),
+DEMO = [
+    ("", 5.0),
+    # What does this machine hold, and why?
+    (DOWN, 0.7), (DOWN, 0.6), (DOWN, 1.6), (ENTER, 5.5), (ESCAPE, 1.4),
+    # The next machine has something finished too.
+    (TAB, 4.0), (ENTER, 5.0), (ESCAPE, 1.2),
+    (SPACE, 1.2), (DOWN, 0.8), (SPACE, 2.0), ("c", 5.5), (ESCAPE, 1.5),
+    # One that stopped answering makes no claims.
+    (TAB, 4.0),
+    # Back to the first, and what grew there.
+    (TAB, 2.5), ("h", 5.0), (ESCAPE, 1.5), ("q", 0.5),
 ]
+CLEAN_UP = [("", 3.0), (DOWN, 0.7), (DOWN, 0.6), (DOWN, 1.6), (SPACE, 2.2), ("c", 5.0), ("q", 45.0)]
+
+# Seconds before each part, and the part. Styles: *bold*, ~dim~, +green+, =amber=.
+ANSWER = [
+    (0.8, "~A new tab on atlas~\n\n*>* Read the brief and do what it says. Change nothing until I say yes.\n"),
+    (2.0, "\n~●~ Most of this browser is notebooks. I'll check which ones are still running or not saved.\n"),
+    (2.5, "~●~ Five say \"currently executing\". I'm checking whether those runs finished, and where the\n  results are.\n"),
+    (3.0, "\n+●+ I've changed nothing. *Closing the finished pages would free about 5.6 GB.*\n"
+          "  *Don't close the whole browser: other agents are using it right now.*\n"),
+    (3.5, "\n  +Finished+                   ~frees~    ~why~                                 ~you'd lose~\n"
+          "  1  Notebook forecast-1     1.6 GB   Results are saved on this machine   Only the page\n"),
+    (0.7, "  2  Notebook forecast-2     0.7 GB   Results saved, GPU given back       Only the page\n"),
+    (0.7, "  3  Notebook forecast-3     0.7 GB   Stopped early, replaced by 4        Partial output\n"),
+    (0.7, "  4  Notebook forecast-4     0.7 GB   Results saved, GPU given back       Only the page\n"),
+    (0.7, "  5  Notebook labels         0.4 GB   Labels saved and already used       Only the page\n"),
+    (0.7, "  6  A sign-in page          0.7 GB   Open for 22 hours                   Anything half-typed\n"),
+    (0.7, "  7  An empty tab            0.8 GB   Nothing in it                       Nothing\n"),
+    (4.5, "\n  =Ask me=\n"
+          "  8  Notebook train          0.3 GB   *Its model was lost before it was downloaded.*\n"
+          "                                      Another agent is working on the fix and may want it.\n"),
+    (4.5, "\n  *Keep*\n  -  Notebook setup: an agent is preparing a run in it now.\n"),
+    (3.0, "\n  *Why it fills up:* the training script opens a page for each run and never closes it.\n"),
+    (3.0, "\n  Should I close 1 to 7, one at a time, and check each again first?\n"),
+    (4.0, "\n*>* yes"),
+]
+STYLES = {"*": "1", "~": "2", "+": "32", "=": "33"}
+
+
+def replay(program):
+    """What is recorded for `clean-up`: rextop until `q`, then the answer."""
+    subprocess.run([program, "sample"], check=True)
+    print("\x1b[2J\x1b[H", end="")
+    for wait, text in ANSWER:
+        time.sleep(wait)
+        print(re.sub(r"([*~+=])(.+?)\1", lambda found: f"\x1b[{STYLES[found[1]]}m{found[2]}\x1b[0m", text), end="", flush=True)
+    time.sleep(3)
+    print()
 
 
 def show(output, seconds):
@@ -37,16 +80,13 @@ def show(output, seconds):
                 return
 
 
-def main():
-    cast = "docs/demo.cast"
-    program = [
-        "asciinema", "rec", "--overwrite", "--quiet", "--window-size", f"{COLUMNS}x{ROWS}",
-        "--title", "rextop", "--command", f"{os.path.abspath(sys.argv[1])} --sample", cast,
-    ]
+def record(name, command, steps):
+    cast = f"docs/{name}.cast"
+    program = ["asciinema", "rec", "--overwrite", "--quiet", "--window-size", f"{COLUMNS}x{ROWS}", "--title", "rextop", "--command", command, cast]
     child, terminal = pty.fork()
     if child == 0:
         os.execvp(program[0], program)
-    for keys, seconds in STEPS:
+    for keys, seconds in steps:
         if keys:
             os.write(terminal, keys.encode())
         show(terminal, seconds)
@@ -58,7 +98,12 @@ def main():
     header = {key: value for key, value in json.loads(header).items() if key not in ("command", "env")}
     with open(cast, "w") as file:
         file.write(json.dumps(header) + "\n" + events)
-    subprocess.run(["agg", "--quiet", "--font-size", "18", "--theme", "github-dark", "--idle-time-limit", "10", cast, "docs/demo.gif"], check=True)
+    subprocess.run(["agg", "--quiet", "--font-size", "18", "--theme", "github-dark", "--idle-time-limit", "10", cast, f"docs/{name}.gif"], check=True)
 
 
-main()
+if sys.argv[1] == "--replay":
+    replay(sys.argv[2])
+else:
+    rextop = os.path.abspath(sys.argv[1])
+    record("demo", f"{rextop} sample", DEMO)
+    record("clean-up", f"{os.path.abspath(__file__)} --replay {rextop}", CLEAN_UP)

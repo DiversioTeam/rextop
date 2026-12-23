@@ -15,8 +15,8 @@ use serde_json::{Value, json};
 use crate::collect::{Collector, Latest, Look, MEMORY_EVERY};
 use crate::command::{self, Door, Rex};
 
-/// What both sides must agree on. Counts up when the facts change their shape.
-pub const VERSION: u64 = 2;
+/// What both sides must agree on. Counts up when anything they send each other changes.
+pub const VERSION: u64 = 3;
 /// Something is said at least this often, so silence means the connection is gone.
 pub const HEARTBEAT: Duration = Duration::from_secs(20);
 /// After the last viewer left.
@@ -53,6 +53,10 @@ impl Viewers {
         // A viewer that stopped reading must not hold up the others.
         stream.set_write_timeout(Some(Duration::from_secs(5)))?;
         say(&stream, &json!({"rextop": VERSION}))?;
+        // What is known already, so nobody waits for the next reading. That one follows in any case.
+        if let Some(facts) = latest.facts() {
+            say(&stream, &json!({"facts": facts}))?;
+        }
         let lines = BufReader::new(stream.try_clone()?).lines();
         let stream = Arc::new(Mutex::new(stream));
         lock(&self.0).push(Viewer { stream: Arc::clone(&stream), new: true, gone: false });
@@ -69,8 +73,8 @@ impl Viewers {
                 continue;
             }
             let Ok(ask) = serde_json::from_value(message["ask"].take()) else { continue };
-            let reply = latest.answer(&ask);
-            say(&lock(&stream), &json!({"reply": reply, "id": message["id"]}))?;
+            let (reply, place) = latest.answer(&ask);
+            say(&lock(&stream), &json!({"reply": reply, "place": place.map(|place| place.send()), "id": message["id"]}))?;
         }
         for viewer in lock(&self.0).iter_mut().filter(|viewer| Arc::ptr_eq(&viewer.stream, &stream)) {
             viewer.gone = true;
@@ -123,8 +127,6 @@ pub fn serve() -> io::Result<()> {
     let Some(door) = Door::open(command::socket().ok_or(io::ErrorKind::NotFound)?)? else { return Ok(()) };
     let listener = door.listener.try_clone()?;
     let mut collector = Collector::new()?;
-    // The first answer may be the only one, and use of the processor needs two readings.
-    thread::sleep(Duration::from_millis(500));
     let (latest, listeners, viewers) = (collector.latest(), collector.listeners(), Viewers::default());
     let hall = viewers.clone();
     thread::spawn(move || {
@@ -133,6 +135,8 @@ pub fn serve() -> io::Result<()> {
             thread::spawn(move || hall.welcome(stream, &latest));
         }
     });
+    // The first answer may be the only one, and use of the processor needs two readings this far apart.
+    thread::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL);
     let (mut watched, mut said, mut last) = (Instant::now(), Instant::now(), None::<Facts>);
     while watched.elapsed() < LINGER {
         let facts = collector.collect();

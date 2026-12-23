@@ -18,6 +18,10 @@ program hands it facts, so it can't pick a color, a place, a key or an order.
 | Grouped by evidence, then size | `Facts::new` sorts; the app can't |
 | An old reading makes no claims | Test: no numbers, no colors in the bar and no clean-up |
 | Old facts say how old they are | Test: the age grows by the wall clock, also after a laptop slept |
+| A machine keeps its line, whichever is on screen | Test: every machine on screen in turn |
+| Numbers move when memory does | Test: small changes of free memory are not shown |
+| One machine needs no list of machines | Test: the header is the one without others |
+| No key reaches a machine you just left | Test: keys typed while switching do nothing |
 | It only looks | `Ask` has no "stop" and no "delete" |
 | Six keys on the main screen | The array has six places |
 | Works from 38 by 20 up | Test: every page at 12 sizes |

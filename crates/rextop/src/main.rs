@@ -1,11 +1,17 @@
 //! Shows what a machine holds in memory. It only looks.
 
 use std::process::ExitCode;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::Sender;
 use std::time::Duration;
 
-use look::{Reply, words};
+use look::{Ask, Facts, Name, Reply, words};
 use rextop::collect::{Collector, Look, MEMORY_EVERY, machine_name};
 use rextop::{help, sample, status};
+
+/// Without any news, the screen still has to notice that a machine went silent.
+const AGE_EVERY: Duration = Duration::from_secs(10);
 
 /// What went wrong, and the exit status for it.
 struct Failure(String, u8);
@@ -109,15 +115,39 @@ fn machines(json: bool) -> Result<String, Failure> {
     Ok(if json { format!("{:#}", status::machines(&all, answered)) } else { status::machines_text(&all, answered) })
 }
 
+/// Reads this machine on the side and rings when there is something new, so a slow reading never holds up the others.
+/// Returns how to get the last one.
+fn read(mut collector: Collector, bell: Sender<()>) -> impl FnMut() -> Facts + Send + 'static {
+    let latest = collector.latest();
+    std::thread::spawn(move || {
+        loop {
+            collector.collect();
+            if bell.send(()).is_err() {
+                return;
+            }
+            std::thread::sleep(MEMORY_EVERY);
+        }
+    });
+    move || {
+        loop {
+            if let Some(facts) = latest.facts() {
+                return facts;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
 fn open() -> Result<(), Failure> {
     needs_screen()?;
-    let mut collector = Collector::new()?;
-    let listeners = collector.listeners();
+    let collector = Collector::new()?;
+    let (listeners, bell) = (collector.listeners(), std::sync::mpsc::channel());
     #[cfg(unix)]
     let result = {
-        let fleet = rextop::fleet::Fleet::new(&collector);
+        let fleet = rextop::fleet::Fleet::new(&collector, bell.0.clone());
+        let mut here = read(collector, bell.0.clone());
         let (tunnels, screen) = (fleet.tunnels(), fleet.clone());
-        let result = look::run(MEMORY_EVERY, move || screen.facts(collector.collect()), move |ask, machine| fleet.answer(&ask, &machine));
+        let result = look::run(AGE_EVERY, bell, move || screen.facts(here()), move |ask, machine| fleet.answer(&ask, &machine));
         tunnels.end();
         result
     };
@@ -125,7 +155,8 @@ fn open() -> Result<(), Failure> {
     #[cfg(not(unix))]
     let result = {
         let latest = collector.latest();
-        look::run(MEMORY_EVERY, move || collector.collect(), move |ask, _| Some(latest.answer(&ask)))
+        let here = read(collector, bell.0.clone());
+        look::run(AGE_EVERY, bell, here, move |ask, _| Some(latest.answer(&ask).0))
     };
     listeners.end();
     Ok(result?)
@@ -152,11 +183,23 @@ fn run(words: &[String]) -> Result<(), Failure> {
     let text = match command {
         "status" => look_at(options.machine.as_deref(), if options.json { Look::Json } else { Look::Text })?,
         "brief" => look_at(options.machine.as_deref(), Look::Brief)?,
+        "machines" if !options.json && look::has_screen() => return open(),
         "machines" => machines(options.json)?,
         "sample" => {
             needs_screen()?;
-            let reply = |_, _| Some(Reply { note: words!(Fact, "This is sample data, so nothing happens"), copy: None });
-            return Ok(look::run(Duration::from_secs(3600), sample::facts, reply)?);
+            let at = Arc::new(AtomicUsize::new(0));
+            let shown = Arc::clone(&at);
+            let answer = move |ask: Ask, _: Name| {
+                let step = match ask {
+                    Ask::NextMachine => 1,
+                    Ask::PreviousMachine => sample::MACHINES - 1,
+                    _ => return Some(Reply { note: words!(Fact, "This is sample data, so nothing happens"), copy: None }),
+                };
+                at.fetch_add(step, Ordering::Relaxed);
+                None
+            };
+            let collect = move || sample::machine(shown.load(Ordering::Relaxed));
+            return Ok(look::run(Duration::from_secs(3600), std::sync::mpsc::channel(), collect, answer)?);
         }
         "manual" => help::manual(),
         "skill" => help::skill(),

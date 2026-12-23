@@ -9,7 +9,7 @@ Run `rextop help` first, and `rextop manual` for JSON fields, limits and playboo
 inside the program, so they always fit the installed version.
 
 - `rextop status --json`: memory, and every item with what speaks for and against it.
-- `rextop status --machine NAME`: the same for another machine. `rextop machines` lists them.
+- `rextop status --machine NAME`: the same for another machine. `rextop machines --json` lists them.
 - `rextop brief`: what to do when the owner wants to clean up. Follow it.
 
 Never run `rextop` alone: it opens a screen for people.

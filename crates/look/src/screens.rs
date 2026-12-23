@@ -2,7 +2,7 @@
 
 use unicode_width::UnicodeWidthStr;
 
-use crate::facts::{Facts, Health, Item, Verdict};
+use crate::facts::{Facts, Health, Item, Memory, State, Verdict};
 use crate::keys::{Agent, Page, Row, View, leaves, of_group};
 use crate::paint::{Line, Picture, Tone};
 use crate::words::cut;
@@ -91,39 +91,96 @@ fn hints(keys: &[Hint], width: usize) -> Line {
     line
 }
 
-fn header(facts: &Facts, width: usize) -> Vec<Line> {
-    let (machine, inner) = (&facts.machine, width - 4);
-    let (tone, state) = health(machine.memory.health(), &about(machine.memory.free_mb));
-    let in_gb = state.contains(" GB");
-    let mut left =
-        Line::default().bold(Tone::Plain, format!("  {}", cut(machine.name.as_str(), width - 7 - state.width()))).add(tone, "  ● ").bold(tone, state);
-    let known = !matches!(machine.memory.health(), Health::LastSeen(_));
-    if known && width >= NARROW {
-        left = left.add(Tone::Dim, {
-            let total = size(machine.memory.total_mb);
-            format!(" of {}", if in_gb { total.trim_end_matches(" GB") } else { &total })
-        });
-    }
-    let mut right = Line::default();
-    for (name, state) in &machine.others {
-        let (tone, words) = health(state.health(), "");
-        let words = if state.health() == Health::Fine { String::new() } else { format!(" {}", words.trim_end_matches(",  free")) };
-        let next = Line::default().add(Tone::Dim, name.as_str()).add(tone, format!(" ●{words}  "));
-        if left.width() + right.width() + next.width() < width {
-            right = right.join(next);
-        }
-    }
-    // Rounds the edges, not the parts, so a color never appears without memory behind it.
-    let (total, sum) = (machine.memory.total_mb.max(1), |verdict| of_group(facts, verdict).map(|item| item.mb).sum::<u64>());
+/// All memory as one bar. Rounds the edges, not the parts, so a color never appears without memory behind it.
+fn meter(memory: Memory, holds: [u64; 3], width: usize) -> Line {
+    let inner = width - 4;
+    let total = memory.total_mb.max(1);
     let edge = |mb: u64| narrow((inner as u64 * mb.min(total) + total / 2) / total);
-    let used = total.saturating_sub(machine.memory.free_mb);
-    let finished = sum(Verdict::LikelyFinished).min(used);
-    let unsure = (finished + sum(Verdict::CantTell)).min(used);
+    let used = total.saturating_sub(memory.free_mb);
+    let finished = holds[0].min(used);
+    let unsure = (finished + holds[1]).min(used);
     let (finished, unsure, taken) = (edge(finished), edge(unsure), edge(used));
+    let known = !matches!(memory.health(), Health::LastSeen(_));
     let mut meter = Line::default().add(Tone::Plain, "  ");
     for (tone, cells) in [(Tone::Done, finished), (Tone::Unsure, unsure - finished), (Tone::Used, taken - unsure), (Tone::Faint, inner - taken)] {
         meter = meter.add(if known { tone } else { Tone::Faint }, "█".repeat(cells));
     }
+    meter
+}
+
+/// How much there is in all, after how much is free.
+fn of_total(memory: Memory, state: &str) -> String {
+    let total = size(memory.total_mb);
+    format!(" of {}", if state.contains(" GB") { total.trim_end_matches(" GB") } else { &total })
+}
+
+/// A line for each machine, the one on screen marked. Everything below is about that one.
+fn machines(facts: &Facts, width: usize, height: usize) -> Vec<Line> {
+    let (all, place) = (facts.machines(), facts.place.min(facts.machine.others.len()));
+    // The list of what the machine holds needs the most room.
+    let room = (height.saturating_sub(16) / 2).max(2);
+    let top = (place + 1).saturating_sub(room);
+    let hidden = all.len().saturating_sub(room);
+    let more = match hidden {
+        0 => String::new(),
+        _ if width >= NARROW => format!(" {hidden} more  "),
+        _ => format!(" +{hidden}  "),
+    };
+    // The longest state and the number of hidden ones always fit beside the name.
+    let names = all.iter().map(|one| one.name.as_str().width()).max().unwrap_or(0).min(if width >= NARROW { 20 } else { width - 26 - more.width().max(3) });
+    let states = all.iter().enumerate().skip(top).take(room).map(|(n, one)| {
+        let (tone, sign, state) = match one.state {
+            State::Seen { memory, .. } => {
+                let (tone, state) = health(memory.health(), &about(memory.free_mb));
+                (tone, "● ", state)
+            }
+            State::Connecting => (Tone::Dim, "", "connecting".to_owned()),
+            State::Silent => (Tone::Dim, "", "rextop doesn't answer".to_owned()),
+            State::Off => (Tone::Dim, "", "off".to_owned()),
+        };
+        let (here, name) = (n == place, cut(one.name.as_str(), names));
+        let line = Line::default().add(tone, if here { "▌ " } else { "  " });
+        let line = if here { line.bold(Tone::Plain, name) } else { line.add(Tone::Dim, name) }.pad(names + 5).add(tone, sign);
+        let line = if here { line.bold(tone, state.as_str()) } else { line.add(tone, state.as_str()) };
+        match one.state {
+            State::Seen { memory, finished_mb } if width >= NARROW && !matches!(memory.health(), Health::LastSeen(_)) => {
+                let (tone, text) =
+                    if finished_mb > 0 { (Tone::Done, size(finished_mb) + " likely finished") } else { (Tone::Dim, "nothing likely finished".to_owned()) };
+                let total = of_total(memory, &state);
+                let line = if line.width() + total.width() + more.width() <= width { line.add(Tone::Dim, total) } else { line };
+                (here, line, Some((tone, text)))
+            }
+            _ => (here, line, None),
+        }
+    });
+    let states: Vec<_> = states.collect();
+    let column = states.iter().filter(|(_, _, holds)| holds.is_some()).map(|(_, line, _)| line.width()).max().unwrap_or(0) + 5;
+    let last = states.len().saturating_sub(1);
+    let lines = states.into_iter().enumerate().map(|(n, (here, line, holds))| {
+        let more = if n == last { more.trim_start() } else { "" };
+        let line = match holds {
+            Some((tone, text)) if column + text.width() + more.width() < width => line.pad(column).add(tone, text),
+            _ => line,
+        };
+        let line = line.spread(Line::default().add(Tone::Dim, more), width);
+        if here { line.under_cursor() } else { line }
+    });
+    lines.collect()
+}
+
+fn header(facts: &Facts, width: usize, height: usize) -> Vec<Line> {
+    let (machine, inner) = (&facts.machine, width - 4);
+    let known = !matches!(machine.memory.health(), Health::LastSeen(_));
+    let mut out = vec![Line::default()];
+    if machine.others.is_empty() {
+        let (tone, state) = health(machine.memory.health(), &about(machine.memory.free_mb));
+        let name = cut(machine.name.as_str(), width - 7 - state.width());
+        let line = Line::default().bold(Tone::Plain, format!("  {name}")).add(tone, "  ● ").bold(tone, state.as_str());
+        out.push(if known && width >= NARROW { line.add(Tone::Dim, of_total(machine.memory, &state)) } else { line });
+    } else {
+        out.extend(machines(facts, width, height));
+    }
+    let holds = [Verdict::LikelyFinished, Verdict::CantTell, Verdict::InUse].map(|verdict| facts.sum(verdict));
     let mut news = String::new();
     for fact in machine.news.iter().filter(|_| known) {
         let gap = if news.is_empty() { "" } else { "   ·   " };
@@ -131,15 +188,8 @@ fn header(facts: &Facts, width: usize) -> Vec<Line> {
             news = news + gap + fact.as_str();
         }
     }
-    vec![
-        Line::default(),
-        left.spread(right, width),
-        Line::default(),
-        meter,
-        Line::default(),
-        Line::default().add(Tone::Dim, format!("  {news}")),
-        Line::default(),
-    ]
+    out.extend([Line::default(), meter(machine.memory, holds, width), Line::default(), Line::default().add(Tone::Dim, format!("  {news}")), Line::default()]);
+    out
 }
 
 fn group_row(view: &View, facts: &Facts, verdict: Verdict, here: bool, width: usize) -> Line {
@@ -277,8 +327,9 @@ fn clean_up(view: &mut View, facts: &Facts, width: usize, height: usize) -> Vec<
         out.push(Line::default().add(Tone::Dim, "  Up to").spread(Line::default().bold(tone, total), column));
     }
     out.push(Line::default());
-    let promise = "It checks everything again and asks you before changing anything.";
-    out.extend(wrap(promise, width.min(70)).into_iter().map(|text| Line::default().add(Tone::Dim, text)));
+    let only = if chosen.is_empty() { "" } else { ", checks only these" };
+    let promise = format!("The agent opens in a new tab on {}{only} and asks you before it changes anything.", facts.machine.name.as_str());
+    out.extend(wrap(&promise, width.min(70)).into_iter().map(|text| Line::default().add(Tone::Dim, text)));
     out.push(Line::default());
     for (digit, _, name) in Agent::ALL {
         out.push(Line::default().bold(Tone::Used, digit.to_string()).add(Tone::Plain, format!("  {name}")));
@@ -310,6 +361,8 @@ fn status(view: &View, facts: &Facts, item: Option<&Item>, width: usize) -> Line
     let on_mark = item.is_none_or(|item| leaves(item).all(|leaf| view.marks.contains(&leaf.id)));
     if let Some(note) = &view.note {
         Line::default().add(Tone::Plain, format!("  {}", cut(note.as_str(), width - 4)))
+    } else if matches!(facts.machine.memory.health(), Health::LastSeen(_)) {
+        Line::default()
     } else if !marked.is_empty() && (width >= NARROW || on_mark) {
         Line::default().bold(Tone::Done, format!("  ✓ {} marked, {}", marked.len(), size(marked.iter().map(|item| item.mb).sum())))
     } else if let (true, Some(item)) = (width < NARROW, item) {
@@ -323,12 +376,12 @@ fn status(view: &View, facts: &Facts, item: Option<&Item>, width: usize) -> Line
 
 fn list(view: &mut View, facts: &Facts, width: usize, height: usize) -> Vec<Line> {
     let wide = width >= WIDE;
-    let mut out = header(facts, width);
+    let mut out = header(facts, width, height);
     let room = height.saturating_sub(out.len() + 3).max(1);
     if let Some(mut body) = empty_list(facts, width) {
         body.resize_with(room, Line::default);
         out.extend(body);
-        out.extend([Line::default(), status(view, facts, None, width), hints(&list_keys(facts)[3..], width)]);
+        out.extend([Line::default(), status(view, facts, None, width), hints(&list_keys(facts, NARROW)[3..], width)]);
         return out;
     }
     let rows = view.rows(facts);
@@ -379,12 +432,15 @@ fn list(view: &mut View, facts: &Facts, width: usize, height: usize) -> Vec<Line
         body = body.into_iter().zip(side).map(|(left, right)| left.pad(LIST).add(Tone::Plain, "    ").join(right)).collect();
     }
     out.extend(body);
-    out.extend([more(places.len().saturating_sub(view.top + room)), status(view, facts, item, width), hints(&list_keys(facts), width)]);
+    out.extend([more(places.len().saturating_sub(view.top + room)), status(view, facts, item, width), hints(&list_keys(facts, width), width)]);
     out
 }
 
-fn list_keys(facts: &Facts) -> Vec<Hint> {
-    LIST_KEYS.into_iter().filter(|(key, _)| *key != "tab" || !facts.machine.others.is_empty()).collect()
+fn list_keys(facts: &Facts, width: usize) -> Vec<Hint> {
+    let several = !facts.machine.others.is_empty();
+    // On a phone only three fit. Enter is the one people try anyway.
+    let short: &[&str] = if several && width < NARROW { &["enter", "h"] } else { &[] };
+    LIST_KEYS.into_iter().filter(|(key, _)| (*key != "tab" || several) && !short.contains(key)).collect()
 }
 
 fn more(hidden: usize) -> Line {
@@ -394,7 +450,7 @@ fn more(hidden: usize) -> Line {
 fn page(facts: &Facts, view: &mut View, title: (&str, Tone), body: Vec<Line>, keys: &[Hint], size: (usize, usize)) -> Vec<Line> {
     let (width, height) = size;
     let name = cut(facts.machine.name.as_str(), width.saturating_sub(6 + title.0.width()));
-    let heading = Line::default().add(Tone::Dim, format!("  {name}  ")).bold(title.1, title.0);
+    let heading = Line::default().bold(Tone::Plain, format!("  {name}  ")).bold(title.1, title.0);
     let mut out = vec![Line::default(), heading, Line::default()];
     let room = height - out.len() - 2;
     view.scroll = view.scroll.min(body.len().saturating_sub(room));

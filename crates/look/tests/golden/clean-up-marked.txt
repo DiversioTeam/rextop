@@ -5,7 +5,8 @@
   ✓ 10 browser drivers              700 MB
     Up to                           4.6 GB
 
-  It checks everything again and asks you before changing anything.
+  The agent opens in a new tab on atlas, checks only these and asks you
+  before it changes anything.
 
   1  Claude
   2  Codex
@@ -20,24 +21,23 @@
 
 
 
-
   esc back
 
 === colors ===
 
-  ddddd  GGGGG GG
+  .....  GGGGG GG
 
   G ... ...........                 ... ..
   G .. ....... .......              ... ..
     dd dd                           GGG GG
 
-  dd dddddd dddddddddd ddddd ddd dddd ddd dddddd dddddddd ddddddddd
+  ddd ddddd ddddd dd d ddd ddd dd dddddd dddddd dddd ddddd ddd dddd ddd
+  dddddd dd ddddddd ddddddddd
 
   B  ......
   B  .....
   B  ...........
   B  .... ... .....
-
 
 
 

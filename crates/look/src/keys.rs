@@ -25,7 +25,9 @@ pub enum Key {
     /// Back.
     Esc,
     /// Next machine.
-    Tab,
+    Next,
+    /// The one before.
+    Previous,
     /// A letter or number.
     Char(char),
 }
@@ -65,6 +67,8 @@ pub enum Ask {
     GoToTab(Id),
     /// Show the next machine.
     NextMachine,
+    /// Show the one before.
+    PreviousMachine,
     /// Leave.
     Quit,
 }
@@ -155,6 +159,13 @@ pub(crate) fn leaves(item: &Item) -> impl Iterator<Item = &Item> {
 
 pub(crate) fn of_group(facts: &Facts, verdict: Verdict) -> impl Iterator<Item = &Item> {
     facts.items.iter().filter(move |item| item.case.verdict == verdict)
+}
+
+impl Ask {
+    /// What comes next is about another machine.
+    pub(crate) const fn switches(&self) -> bool {
+        matches!(self, Self::NextMachine | Self::PreviousMachine)
+    }
 }
 
 impl View {
@@ -310,7 +321,8 @@ impl View {
         }
         let old = matches!(facts.machine.memory.health(), Health::LastSeen(_));
         match (self.page.clone(), key) {
-            (Page::List, Key::Tab) => return Some(Ask::NextMachine),
+            (Page::List, Key::Next) => return Some(Ask::NextMachine),
+            (Page::List, Key::Previous) => return Some(Ask::PreviousMachine),
             (Page::List, Key::Char('h')) => self.page = Page::History,
             (Page::List, _) if old => self.say(crate::words!(Fact, "This machine isn't answering, so there is nothing to choose")),
             (Page::List, _) if facts.items.is_empty() => self.say(crate::words!(Fact, "There is nothing to choose")),
