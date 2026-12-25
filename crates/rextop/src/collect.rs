@@ -55,6 +55,15 @@ fn now() -> i64 {
     jiff::Timestamp::now().as_second()
 }
 
+/// Takes the owner to a tab. Inside Rex, the app they are looking at goes there, also into another session. From any
+/// other terminal, or when that app says no, Rex is only told which tab to show. Says whether the app went.
+fn go(session: &str, window: &str) -> Option<bool> {
+    if crate::command::app_here().is_some_and(|app| Rex::ShowIn(&app, session, window).run().is_some()) {
+        return Some(true);
+    }
+    Rex::Show(session, window).run().map(|_| false)
+}
+
 /// What this machine is called.
 #[must_use]
 pub fn machine_name() -> String {
@@ -325,22 +334,22 @@ impl Latest {
         Some(Place { window: made["window_id"].as_str().unwrap_or_default().to_owned(), session })
     }
 
-    fn show(&self, id: look::Id) -> Option<Place> {
+    fn show(&self, id: look::Id) -> Option<(Place, bool)> {
         let latest = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let (reading, judged) = latest.as_ref()?;
         let Some(Source::Tab(block)) = judged.sources.get(&id) else { return None };
         let tab = reading.tabs.as_ref()?.get(block)?.clone();
         drop(latest);
-        Rex::Show(&tab.session, &tab.window).run()?;
-        Some(Place { session: tab.session, window: tab.window })
+        let went = go(&tab.session, &tab.window)?;
+        Some((Place { session: tab.session, window: tab.window }, went))
     }
 
-    fn show_tile(&self, id: look::Id) -> Option<Place> {
+    fn show_tile(&self, id: look::Id) -> Option<(Place, bool)> {
         let latest = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let (session, window) = tabs::place(&latest.as_ref()?.0, id)?;
         drop(latest);
-        Rex::Show(&session, &window).run()?;
-        Some(Place { session, window })
+        let went = go(&session, &window)?;
+        Some((Place { session, window }, went))
     }
 
     /// Does what the owner asked for, and says how it went. With the tab that should now be on screen.
@@ -355,14 +364,16 @@ impl Latest {
                 Some(place) => (say(words!(Fact, "New tab on {}. It will ask you before changing anything", here)), Some(place)),
                 None => (say(words!(Fact, "Rex could not open a new tab on {}", here)), None),
             },
-            Ask::ShowTab(id) => match self.show_tile(*id) {
-                Some(place) => (say(words!(Fact, "Rex on {} is showing that tab", here)), Some(place)),
-                None => (say(words!(Fact, "Rex could not show that tab on {}", here)), None),
-            },
-            Ask::GoToTab(id) => match self.show(*id) {
-                Some(place) => (say(words!(Fact, "Rex on {} is showing that tab", here)), Some(place)),
-                None => (say(words!(Fact, "Rex could not show that tab on {}", here)), None),
-            },
+            Ask::ShowTab(id) | Ask::GoToTab(id) => {
+                let shown = if matches!(ask, Ask::ShowTab(_)) { self.show_tile(*id) } else { self.show(*id) };
+                match shown {
+                    // The owner is in that tab now, and reads this on the way back.
+                    Some((place, true)) => (say(words!(Fact, "You went to that tab")), Some(place)),
+                    // From another terminal Rex only puts the tab in front in its session. It can't know which app is yours.
+                    Some((place, false)) => (say(words!(Fact, "In front in Rex on {} now. Inside Rex, this key takes you there", here)), Some(place)),
+                    None => (say(words!(Fact, "Rex could not show that tab on {}", here)), None),
+                }
+            }
             Ask::CopyBrief(scope) => {
                 let copy = self.brief(scope);
                 let note = if copy.is_some() { words!(Fact, "Brief copied. Paste it into any agent on {}", here) } else { words!(Fact, "Nothing to copy yet") };

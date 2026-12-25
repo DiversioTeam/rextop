@@ -118,6 +118,23 @@ impl Rex<'_> {
     }
 }
 
+/// The one Rex app that shows the tab rextop itself runs in. `None` from any other terminal, and when two apps show that
+/// session: there is no telling which one the owner looks at, and a tab must never open in front of somebody else.
+#[must_use]
+pub fn app_here() -> Option<String> {
+    let block = std::env::var("REX_BLOCK").ok().filter(|block| !block.is_empty())?;
+    only_app(&Rex::ClientsOf(&block).ask()?)
+}
+
+/// The ID of the app in this list of clients, when there is exactly one and it is connected.
+#[must_use]
+pub fn only_app(clients: &serde_json::Value) -> Option<String> {
+    let app = |client: &&serde_json::Value| client["info"]["kind"] == "app" && client["connection_state"] == "connected";
+    let mut apps = clients["clients"].as_array().into_iter().flatten().filter(app);
+    let id = apps.next()?["client_id"].as_str()?.to_owned();
+    apps.next().is_none().then_some(id)
+}
+
 /// One word, so a name can't be taken for an option.
 fn server(host: &str) -> String {
     format!("--server={host}")
@@ -260,5 +277,24 @@ impl Drop for Listener {
         }
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::only_app;
+    use serde_json::json;
+
+    #[test]
+    fn the_app_is_only_known_when_there_is_exactly_one() {
+        let app = |id: &str, state: &str| json!({"client_id": id, "info": {"kind": "app"}, "connection_state": state});
+        let cli = json!({"client_id": "client:9", "info": {"kind": "cli"}, "connection_state": "connected"});
+        assert_eq!(only_app(&json!({"clients": [app("client:1", "connected"), cli]})), Some("client:1".to_owned()));
+        // Two apps show the session. Nobody can tell which one the owner looks at.
+        assert_eq!(only_app(&json!({"clients": [app("client:1", "connected"), app("client:2", "connected")]})), None);
+        // One that left doesn't count, and neither does a command line.
+        assert_eq!(only_app(&json!({"clients": [app("client:1", "disconnected"), app("client:2", "connected")]})), Some("client:2".to_owned()));
+        assert_eq!(only_app(&json!({"clients": [cli]})), None);
+        assert_eq!(only_app(&json!({})), None);
     }
 }

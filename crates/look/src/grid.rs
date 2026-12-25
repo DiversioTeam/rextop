@@ -1,5 +1,7 @@
 //! The tabs as tiles: where each one goes, what it says, and what the keys do. Nothing here can stop or close a tab.
 
+use std::time::{Duration, Instant};
+
 use unicode_width::UnicodeWidthStr;
 
 use crate::board::{Account, Board, Doing, Tile, Turn, Worker};
@@ -19,14 +21,39 @@ const ROOMY: usize = 40;
 const WIDEST: usize = 46;
 /// Between two tiles.
 const GUTTER: usize = 2;
-/// Never more than six.
-const TILE_KEYS: [Hint; 4] = [("arrows", "move"), ("enter", "details"), ("g", "show in Rex"), ("q", "quit")];
-/// Where the four don't fit. How to move is the one a person finds out alone.
-const NARROW_KEYS: [Hint; 3] = [("enter", "details"), ("g", "show tab"), ("q", "quit")];
 /// On the name of a group that opens and closes.
 const FOLD_KEYS: [Hint; 3] = [("arrows", "move"), ("enter", "open or close"), ("q", "quit")];
-const _: () = assert!(TILE_KEYS.len() <= 6, "six keys on a first screen");
-const OPEN_KEYS: [Hint; 2] = [("esc", "back"), ("g", "show in Rex")];
+/// How many tiles carry a number. One key each, on every keyboard.
+const NUMBERED: usize = 9;
+/// How long a key waits after the tile it means changed by itself. It was read before the change, so the first press
+/// only says what is there now.
+const GUARD: Duration = Duration::from_secs(3);
+/// The numbers that are on screen, as the keys say them.
+const RANGES: [&str; NUMBERED + 1] = ["", "1", "1-2", "1-3", "1-4", "1-5", "1-6", "1-7", "1-8", "1-9"];
+
+/// What `g` and a number do. Inside Rex the app goes to the tab. From any other terminal, Rex is told to show it.
+const fn goes(reach: bool) -> &'static str {
+    if reach { "go to tab" } else { "show in Rex" }
+}
+
+/// The keys for the tiles: the longest set that fits. Never more than six. The numbers come first, because one key
+/// is the shortest way to a tab. How to move is the one a person finds out alone, so it gives way first.
+fn tile_keys(reach: bool, width: usize, numbers: usize) -> Vec<Hint> {
+    let short = if reach { "go" } else { "show" };
+    let range = RANGES[numbers.min(NUMBERED)];
+    let sets: [Vec<Hint>; 3] = [
+        vec![(range, goes(reach)), ("arrows", "move"), ("g", short), ("enter", "details"), ("q", "quit")],
+        vec![(range, goes(reach)), ("enter", "details"), ("q", "quit")],
+        vec![(range, short), ("enter", "details"), ("q", "quit")],
+    ];
+    // Without a number on screen, `g` is the way.
+    let sets = sets.map(|keys| {
+        if numbers == 0 { keys.into_iter().skip(1).map(|(key, does)| if key == "g" { (key, goes(reach)) } else { (key, does) }).collect() } else { keys }
+    });
+    let wide = |keys: &Vec<Hint>| 2 + keys.iter().map(|(key, does)| key.len() + 1 + does.len()).sum::<usize>() + 3 * keys.len().saturating_sub(1);
+    let [.., last] = &sets;
+    sets.iter().find(|keys| wide(keys) <= width).unwrap_or(last).clone()
+}
 
 const fn name_and_tone(turn: Turn) -> (&'static str, Tone) {
     match turn {
@@ -102,7 +129,7 @@ fn silent(doing: Doing) -> (&'static str, bool) {
 }
 
 /// One tile. A shade and an edge, never a line around it.
-fn tile(tile: &Tile, width: usize, tall: bool, picked: bool) -> Vec<Line> {
+fn tile(tile: &Tile, width: usize, tall: bool, picked: bool, number: Option<usize>) -> Vec<Line> {
     let (turn, inner) = (tile.turn(), width - 3);
     let (_, tone) = name_and_tone(turn);
     let ground = if picked { Ground::Picked } else { Ground::Tile };
@@ -114,7 +141,9 @@ fn tile(tile: &Tile, width: usize, tall: bool, picked: bool) -> Vec<Line> {
     // A tile without a line for the other agents still says that there are some.
     let many = if tile.workers.len() > 1 && !tall { format!(" · {} agents", tile.workers.len()) } else { String::new() };
     let name = cut(tile.name.as_str(), inner - many.width() - if age.is_empty() { 0 } else { age.width() + 2 });
-    let first = if picked { edge().bold(Tone::Plain, name) } else { edge().add(Tone::Plain, name) }.add(Tone::Dim, many);
+    // The number stands where the edge is, so it takes nothing from the name.
+    let mark = number.map_or_else(edge, |number| Line::default().bold(tone, format!("{number} ")));
+    let first = if picked { mark.bold(Tone::Plain, name) } else { mark.add(Tone::Plain, name) }.add(Tone::Dim, many);
     // How long somebody has waited for the owner is the point of that tile. Elsewhere a time is a detail.
     let age = match (turn, minutes) {
         (Turn::NeedsYou, Some(60..)) => Line::default().bold(Tone::Plain, age),
@@ -189,7 +218,13 @@ fn tile(tile: &Tile, width: usize, tall: bool, picked: bool) -> Vec<Line> {
         let who = busy.unwrap_or_else(|| who(worker, &label, "", false, room));
         lines.push(sized(who_line(edge(), &who, &label, wrong)));
     }
-    lines.into_iter().map(|line| line.pad(width).on(ground)).collect()
+    let mut lines: Vec<Line> = lines.into_iter().map(|line| line.pad(width).on(ground)).collect();
+    // The number of the cursor's tile stays outside the cursor's shade. Inside it, it would read as part of the name,
+    // and its color would be too faint on a light background.
+    if let (true, Some(_), Some(mark)) = (picked, number, lines.first_mut().and_then(|line| line.0.first_mut())) {
+        mark.ground = Ground::Tile;
+    }
+    lines
 }
 
 /// The account, the agent and one more thing, as much as fits. The account and the name of the agent come before its
@@ -334,11 +369,34 @@ pub struct Grid {
     note: Option<Fact>,
     /// The size it was last drawn at. The keys move over what is on screen.
     size: (usize, usize),
+    /// The tabs that carry the numbers 1 to 9 on screen, in that order. A number means what was drawn, not what is new.
+    numbers: Vec<Id>,
+    /// For each number, when its tab last changed without a key.
+    moved: [Option<Instant>; NUMBERED],
+    /// A key was pressed since the last drawing, so what changed is the owner's own doing.
+    own: bool,
+    /// The number that was pressed while its tab had just changed, and the tab it means now. The same number again goes there.
+    asked: Option<(usize, Id)>,
+    /// When the cursor last landed on another tab without a key, because its own tab closed.
+    fell: Option<Instant>,
 }
 
 impl Default for Grid {
     fn default() -> Self {
-        Self { page: Page::Tiles, spot: None, top: 0, scroll: 0, folds: [None; 2], note: None, size: (80, 24) }
+        Self {
+            page: Page::Tiles,
+            spot: None,
+            top: 0,
+            scroll: 0,
+            folds: [None; 2],
+            note: None,
+            size: (80, 24),
+            numbers: vec![],
+            moved: [None; NUMBERED],
+            own: false,
+            asked: None,
+            fell: None,
+        }
     }
 }
 
@@ -467,7 +525,8 @@ impl Grid {
                 return None;
             };
             match key {
-                Key::Char('g') => return Some(Ask::ShowTab(id)),
+                // On a tab's own page, enter goes on to the tab itself: arrows, enter and enter reach any tab.
+                Key::Char('g') | Key::Enter => return Some(Ask::ShowTab(id)),
                 Key::Esc => self.back(id, one.turn()),
                 Key::Up => self.scroll = self.scroll.saturating_sub(1),
                 Key::Down => self.scroll += 1,
@@ -479,7 +538,18 @@ impl Grid {
         }
         let (width, height) = self.size;
         let plan = self.plan(board, width, height - 6);
+        let before = self.spot;
         let rows = self.sync(&plan);
+        // The cursor's tab closed since the screen was drawn, and this key was meant for it.
+        if before.is_some() && before != self.spot {
+            self.fell = Some(Instant::now());
+        }
+        // Any other key is a new choice, made with the cursor where it is now.
+        if key != Key::Char('g') {
+            self.fell = None;
+        }
+        self.own = true;
+        let asked = self.asked.take();
         match key {
             Key::Esc => {}
             Key::Next => return Some(Ask::NextMachine),
@@ -496,9 +566,29 @@ impl Grid {
                 None => {}
             },
             Key::Char('g') => match self.picked(board) {
+                // A key meant for a tab that just closed must not reach the one that took its place.
+                Some(tile) if self.fell.take().is_some_and(|since| since.elapsed() < GUARD) => {
+                    self.say(crate::words!(Fact, "That tab closed. Press g again for {}", cut(tile.name.as_str(), 30)));
+                }
                 Some(tile) => return Some(Ask::ShowTab(tile.id)),
                 None => self.say(crate::words!(Fact, "Pick a tab first")),
             },
+            Key::Char(number @ '1'..='9') => {
+                let at = number as usize - '1' as usize;
+                // The number as it was drawn. A tab that closed since then has none.
+                match self.numbers.get(at).copied().and_then(|id| board.tile(id)) {
+                    None => self.say(crate::words!(Fact, "No tab has that number")),
+                    // The number was read before its tab changed. The first press only shows which tab has it now.
+                    Some(tile) if asked != Some((at, tile.id)) && self.moved[at].is_some_and(|since| since.elapsed() < GUARD) => {
+                        (self.spot, self.asked) = (Some(Spot::Tile(tile.id)), Some((at, tile.id)));
+                        self.say(crate::words!(Fact, "The tabs moved. Press {} again for {}", number, cut(tile.name.as_str(), 30)));
+                    }
+                    Some(tile) => {
+                        (self.spot, self.moved[at]) = (Some(Spot::Tile(tile.id)), None);
+                        return Some(Ask::ShowTab(tile.id));
+                    }
+                }
+            }
             _ => self.step(&rows, key),
         }
         None
@@ -540,11 +630,16 @@ impl Grid {
         if let Some(text) = empty {
             out.extend(wrap(text, (width - 4).min(60)).into_iter().map(|text| Line::default().add(Tone::Plain, format!("  {text}"))));
             out.resize_with(height - 2, Line::default);
-            out.extend([self.status(width), hints(&TILE_KEYS[3..], width)]);
+            out.extend([self.status(width), hints(&[("q", "quit")], width)]);
             return out;
         }
         let plan = self.plan(board, width, room);
+        let before = self.spot;
         self.sync(&plan);
+        // The cursor's tab closed by itself, so the cursor is on another tab than the one last looked at.
+        if before.is_some() && before != self.spot && !self.own {
+            self.fell = Some(Instant::now());
+        }
         let here = plan.bands.iter().position(|band| self.spot.is_some_and(|spot| band.spots().contains(&spot))).unwrap_or(0);
         let last = plan.bands.len() - 1;
         // The first row of a group comes with its name.
@@ -584,6 +679,14 @@ impl Grid {
                 *astray += tiles.iter().filter(|tile| tile.wrong()).count();
             }
         };
+        // The first nine tabs on screen get a number, in the order they are read.
+        let mut numbers: Vec<Id> = vec![];
+        let mut number = |id: Id| {
+            (numbers.len() < NUMBERED).then(|| {
+                numbers.push(id);
+                numbers.len()
+            })
+        };
         let (mut hidden, mut full, mut astray) = ([0; 5], false, 0);
         // What was scrolled away upwards. Somebody waiting there must not be forgotten.
         let (mut above, mut astray_above) = ([0; 5], 0);
@@ -611,7 +714,7 @@ impl Grid {
                 Band::Tiles { tiles, turn } => {
                     shown[*turn as usize] += tiles.len();
                     let drawn: Vec<Vec<Line>> =
-                        tiles.iter().map(|one| tile(one, plan.width(*turn), plan.tall, self.spot == Some(Spot::Tile(one.id)))).collect();
+                        tiles.iter().map(|one| tile(one, plan.width(*turn), plan.tall, self.spot == Some(Spot::Tile(one.id)), number(one.id))).collect();
                     for row in 0..plan.height(band) {
                         let mut line = Line::default().add(Tone::Plain, "  ");
                         for (n, one) in drawn.iter().enumerate() {
@@ -641,13 +744,20 @@ impl Grid {
         // An empty line under the tiles, so this never reads as the caption of the last one.
         out.push(Line::default());
         let further = Line::default().add(Tone::Dim, text);
-        let keys: &[Hint] = match self.spot {
-            Some(Spot::Fold(_)) if width >= 56 => &FOLD_KEYS,
-            Some(Spot::Fold(_)) => &FOLD_KEYS[1..],
-            _ if width >= 56 => &TILE_KEYS,
-            _ => &NARROW_KEYS,
+        // A number whose tab changed without a key was read before the change.
+        let keys = match self.spot {
+            Some(Spot::Fold(_)) if width >= 56 => FOLD_KEYS.to_vec(),
+            Some(Spot::Fold(_)) => FOLD_KEYS[1..].to_vec(),
+            _ => tile_keys(board.reach, width, numbers.len()),
         };
-        out.extend([if self.note.is_some() { self.status(width) } else { further }, hints(keys, width)]);
+        for at in 0..NUMBERED {
+            if numbers.get(at) != self.numbers.get(at) {
+                self.moved[at] = (!self.own && !self.numbers.is_empty()).then(Instant::now);
+            }
+        }
+        self.numbers = numbers;
+        self.own = false;
+        out.extend([if self.note.is_some() { self.status(width) } else { further }, hints(&keys, width)]);
         out
     }
 
@@ -741,7 +851,7 @@ impl Grid {
         out.resize_with(height - 2, Line::default);
         let more = if hidden > 0 { Line::default().add(Tone::Dim, format!("  ↓ {hidden} more")) } else { Line::default() };
         out.push(if self.note.is_some() { self.status(width) } else { more });
-        out.push(hints(&OPEN_KEYS, width));
+        out.push(hints(&[("esc", "back"), ("enter", goes(board.reach))], width));
         out
     }
 

@@ -895,7 +895,9 @@ fn the_cursor_stays_on_its_tab_when_tabs_come_and_go() {
     let picked = |view: &mut Grid, board: &Board| {
         let picture = view.draw(board, 80, 24);
         let line = picture.0.iter().find(|line| line.0.iter().any(|part| part.ground == Ground::Picked)).expect("a picked tile");
-        line.0.iter().find(|part| part.bold && part.ground == Ground::Picked).expect("its name").text.clone()
+        // Before the name stands the tile's number.
+        let name = |part: &&crate::paint::Part| part.bold && part.ground == Ground::Picked && !part.text.trim().chars().all(|c| c.is_ascii_digit());
+        line.0.iter().find(name).expect("its name").text.clone()
     };
     let name = picked(&mut view, &now);
     // The agent that was first is gone, and the one under the cursor now works.
@@ -1034,7 +1036,11 @@ fn a_long_first_line_of_a_tab_is_wrapped_not_cut() {
     let mut view = Grid::default();
     view.draw(&board, 38, 20);
     for _ in 0..40 {
-        if view.draw(&board, 38, 20).text().contains("█ Old spike") {
+        view.draw(&board, 38, 20);
+        if view
+            .press(Key::Char('g'), &board)
+            .is_some_and(|ask| matches!(ask, crate::Ask::ShowTab(id) if board.tile(id).is_some_and(|tile| tile.name.as_str() == "Old spike")))
+        {
             break;
         }
         view.press(Key::Down, &board);
@@ -1070,10 +1076,152 @@ fn what_was_scrolled_away_is_still_said() {
 }
 
 #[test]
+fn a_number_goes_to_the_tab_that_shows_it() {
+    let board = board();
+    for (width, height) in SIZES {
+        let (mut view, picture) = tabs_at(&board, width, height, &[]);
+        let text = picture.text();
+        // The numbers run in the order the tiles are read, start at 1 and never pass 9.
+        // A number is the first character of a tile: where its shade begins.
+        let mut marks: Vec<(char, String)> = vec![];
+        for (line, shades) in text.lines().zip(picture.grounds().lines()) {
+            let (letters, shades): (Vec<char>, Vec<char>) = (line.chars().collect(), shades.chars().collect());
+            for at in 0..shades.len().min(letters.len()) {
+                let starts = shades[at] != ' ' && (at == 0 || shades[at - 1] == ' ');
+                if starts && letters[at].is_ascii_digit() {
+                    marks.push((letters[at], letters[at + 2..].iter().collect()));
+                }
+            }
+        }
+        let seen: String = marks.iter().map(|(number, _)| *number).collect();
+        assert!("123456789".starts_with(&seen) && !seen.is_empty(), "{width}x{height}: {seen}\n{text}");
+        // The keys say exactly which numbers are on screen.
+        let keys = text.lines().last().expect("keys");
+        let range = if seen.len() == 1 { "1 ".to_owned() } else { format!("1-{} ", seen.len()) };
+        assert!(keys.trim_start().starts_with(&range), "{width}x{height}: {keys}");
+        for (number, rest) in &marks {
+            let Some(crate::Ask::ShowTab(id)) = view.press(Key::Char(*number), &board) else { panic!("{width}x{height}: {number} did nothing") };
+            let name = board.tile(id).expect("a tab").name.as_str();
+            // The name on screen may be cut. What is left of it is how the tab's name starts.
+            let shown: String = rest.chars().take_while(|c| *c != '…').take(6).collect();
+            assert!(name.starts_with(shown.trim_end()), "{width}x{height}: {number} went to {name}, the tile says {rest}");
+            // The cursor is on that tab afterwards, so the next key is about the same tab.
+            assert_eq!(view.press(Key::Char('g'), &board), Some(crate::Ask::ShowTab(id)));
+        }
+        // A number nobody sees does nothing, and says so.
+        if seen.len() < 9 {
+            assert_eq!(view.press(Key::Char('9'), &board), None);
+            assert!(view.draw(&board, width, height).text().contains("No tab has that number"));
+        }
+    }
+}
+
+/// The sample tabs after the agent of one of them started to ask a moment ago. Its tab moves to the end of "Needs you".
+fn after_it_asks(name: &str) -> Board {
+    let mut now = board();
+    let tiles = now.tiles.as_mut().expect("tiles");
+    let asks = tiles.iter_mut().find(|tile| tile.name.as_str() == name).expect("it");
+    (asks.workers[0].doing, asks.workers[0].minutes) = (crate::board::Doing::Asks, Some(0));
+    Board::new(now.name.clone(), now.memory, now.tiles.clone())
+}
+
+#[test]
+fn a_number_read_before_its_tab_changed_only_shows_what_it_means_now() {
+    let before = board();
+    let (mut view, _) = tabs_at(&before, 80, 24, &[]);
+    let Some(crate::Ask::ShowTab(old)) = view.press(Key::Char('4'), &before) else { panic!("4 is a tab") };
+    view.draw(&before, 80, 24);
+    // An agent starts to ask, so its tab becomes the fourth, and every number from 4 on means another tab.
+    let now = after_it_asks("Api rate limits");
+    let moved = view.draw(&now, 80, 24).text();
+    assert!(moved.contains("4 Api rate limits"), "{moved}");
+    // The 4 that was read was "Docs cleanup". The first press goes nowhere, moves the cursor and names the tab.
+    assert_eq!(view.press(Key::Char('4'), &now), None);
+    let told = view.draw(&now, 80, 24).text();
+    assert!(told.contains("The tabs moved. Press 4 again for Api rate limits"), "{told}");
+    // The same number again is an answer to that, so it goes at once.
+    let Some(crate::Ask::ShowTab(new)) = view.press(Key::Char('4'), &now) else { panic!("the second 4 goes") };
+    assert_ne!(new, old);
+    assert_eq!(now.name_of(new), Some("Api rate limits"));
+    // A number whose tab stayed never waits.
+    let (mut view, _) = tabs_at(&before, 80, 24, &[]);
+    view.draw(&now, 80, 24);
+    let Some(crate::Ask::ShowTab(first)) = view.press(Key::Char('1'), &now) else { panic!("1 kept its tab") };
+    assert_eq!(now.name_of(first), Some("Login page copy"));
+    // Another key in between takes the question back: the number is asked about again.
+    let (mut view, _) = tabs_at(&before, 80, 24, &[]);
+    view.draw(&now, 80, 24);
+    assert_eq!(view.press(Key::Char('5'), &now), None);
+    assert_eq!(view.press(Key::Char('6'), &now), None);
+    assert_eq!(view.press(Key::Char('5'), &now), None, "the 6 in between took the question about 5 back");
+    // Numbers that moved because of the owner's own key never wait.
+    let (mut view, _) = tabs_at(&before, 80, 24, &[]);
+    view.press(Key::PageDown, &before);
+    view.draw(&before, 80, 24);
+    assert!(view.press(Key::Char('1'), &before).is_some());
+}
+
+#[test]
+fn a_key_for_a_tab_that_closed_goes_nowhere() {
+    let before = board();
+    let without = |name: &str| {
+        let mut tiles = before.tiles.clone().expect("tiles");
+        tiles.retain(|tile| tile.name.as_str() != name);
+        Board::new(before.name.clone(), before.memory, Some(tiles))
+    };
+    // The cursor is on "Billing webhooks" when that tab closes. The screen was drawn again before the key.
+    let (mut view, _) = tabs_at(&before, 80, 24, &[Key::Right]);
+    let now = without("Billing webhooks");
+    view.draw(&now, 80, 24);
+    assert_eq!(view.press(Key::Char('g'), &now), None, "the g was for the tab that closed");
+    let told = view.draw(&now, 80, 24).text();
+    assert!(told.contains("That tab closed. Press g again for Login page copy"), "{told}");
+    let Some(crate::Ask::ShowTab(id)) = view.press(Key::Char('g'), &now) else { panic!("the second g goes") };
+    assert_eq!(now.name_of(id), Some("Login page copy"));
+    // The same when the key arrives before the screen was drawn again.
+    let (mut view, _) = tabs_at(&before, 80, 24, &[Key::Right]);
+    assert_eq!(view.press(Key::Char('g'), &now), None);
+    // Moving the cursor is a choice, so g goes where it was moved to.
+    let (mut view, _) = tabs_at(&before, 80, 24, &[Key::Right]);
+    view.draw(&now, 80, 24);
+    view.press(Key::Right, &now);
+    assert!(view.press(Key::Char('g'), &now).is_some());
+}
+
+#[test]
+fn enter_twice_reaches_a_tab_without_any_letter() {
+    let board = board().reach(true);
+    let (mut view, _) = tabs_at(&board, 80, 24, &[Key::Right, Key::Enter]);
+    assert!(view.draw(&board, 80, 24).text().lines().last().expect("keys").contains("enter go to tab"));
+    let Some(crate::Ask::ShowTab(id)) = view.press(Key::Enter, &board) else { panic!("enter on a tab's page goes to the tab") };
+    assert_eq!(board.name_of(id), Some("Billing webhooks"));
+}
+
+#[test]
+fn the_keys_promise_only_what_rex_can_do_from_here() {
+    for (width, height) in SIZES {
+        for (reach, does, other) in [(false, "show", " go"), (true, " go", "show")] {
+            // From a terminal outside Rex, the app can only be told to show the tab. Inside Rex, it goes there.
+            let board = board().reach(reach);
+            let (mut view, picture) = tabs_at(&board, width, height, &[]);
+            let keys = picture.text().lines().last().expect("keys").to_owned();
+            assert!(keys.contains(does) && !keys.contains(other), "{width}x{height}: {keys}");
+            // The numbers come first, the way out last, and all of it fits.
+            assert!(keys.trim_start().starts_with("1-") && keys.ends_with("q quit") && keys.chars().count() <= width, "{width}x{height}: {keys}");
+            view.press(Key::Enter, &board);
+            let keys = view.draw(&board, width, height).text().lines().last().expect("keys").to_owned();
+            assert!(keys.contains(if reach { "enter go to tab" } else { "enter show in Rex" }), "{width}x{height}: {keys}");
+        }
+    }
+}
+
+#[test]
 fn only_these_keys_do_anything_on_the_tabs() {
     let board = board();
     for page in [vec![], vec![Key::Enter]] {
-        for c in ('!'..='~').filter(|c| !"qg".contains(*c)) {
+        // On the tiles a number goes to a tab. On a tab's own page it does nothing.
+        let numbers = if page.is_empty() { "123456789" } else { "" };
+        for c in ('!'..='~').filter(|c| !"qg".contains(*c) && !numbers.contains(*c)) {
             let (mut view, before) = tabs_at(&board, 80, 24, &page);
             assert_eq!(view.press(Key::Char(c), &board), None, "{c}");
             assert_eq!(view.draw(&board, 80, 24).text(), before.text(), "{c}");

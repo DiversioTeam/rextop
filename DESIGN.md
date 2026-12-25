@@ -48,6 +48,11 @@ every other one doing? It has its own rules on top of the ones above.
 | What is off the screen is said, above and below. An agent on the wrong account is named first, also in a closed group and when it isn't the first agent of its tab | `further()` in `grid.rs`; tests |
 | A question that doesn't fit keeps both ends, and goes on to a second line where a tile has one to spare | `both_ends()`; test |
 | What an agent says shows right away, and the screen still costs under 1% of one core | The collector wakes on what Rex sends and reads the programs every 15 seconds; speed test with 400 tabs |
+| The first nine tabs on screen carry a number, and that key goes to that tab. The keys name the numbers that are there, before anything else | Test: every number at 12 sizes |
+| A key never reaches another tab than the one that was read. A number whose tab changed by itself, and `g` after the cursor's tab closed, first say which tab they mean now | Tests: a tab that starts to ask, a tab that closes |
+| Tabs are gone to in the order they were asked for | Test: a slow answer and a quick one |
+| Two tabs never trade places only because time passed | Test in `tabs.rs`: two agents twenty seconds apart |
+| The keys promise only what Rex can do from here: "go to tab" inside Rex, "show in Rex" from any other terminal | The app tells `look` whether it can; test at 12 sizes |
 | Text from agents and tab names can't draw or beep | `Title` and `Heard` clean and cut it; test |
 
 ## Changing the look

@@ -130,6 +130,9 @@ pub struct Board {
     pub(crate) memory: Memory,
     /// `None` when Rex didn't answer. That is not the same as no tabs.
     pub(crate) tiles: Option<Vec<Tile>>,
+    /// Whether the Rex app the owner is looking at can go to a tab. Otherwise Rex can only be told to show it.
+    #[serde(default)]
+    pub(crate) reach: bool,
 }
 
 impl Board {
@@ -156,7 +159,7 @@ impl Board {
                 key(a).cmp(&key(b)).then_with(|| a.name.as_str().cmp(b.name.as_str())).then_with(|| a.id.cmp(&b.id))
             });
         }
-        Self { name, memory, tiles }
+        Self { name, memory, tiles, reach: false }
     }
 
     /// The machine they are on.
@@ -172,8 +175,21 @@ impl Board {
         Some(Turn::ALL.map(|turn| tiles.iter().filter(|tile| tile.turn() == turn).count()))
     }
 
+    /// Says that the Rex app the owner is looking at can go to a tab, so the keys can promise that.
+    #[must_use]
+    pub const fn reach(mut self, yes: bool) -> Self {
+        self.reach = yes;
+        self
+    }
+
     pub(crate) fn of(&self, turn: Turn) -> impl Iterator<Item = &Tile> {
         self.tiles.iter().flatten().filter(move |tile| tile.turn() == turn)
+    }
+
+    /// What a tab is called, for an answer that names it.
+    #[must_use]
+    pub fn name_of(&self, id: Id) -> Option<&str> {
+        self.tile(id).map(|tile| tile.name.as_str())
     }
 
     pub(crate) fn tile(&self, id: Id) -> Option<&Tile> {

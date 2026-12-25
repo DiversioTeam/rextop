@@ -80,8 +80,27 @@ its model and account, and the memory and processor use of everything the tab st
 nothing.
 
 In a terminal this is a screen that follows the agents as they speak. The arrows move between the
-tabs, `enter` opens everything about one, `g` shows it in Rex and `q` quits. Without a terminal, or
-with `--json` or `--machine`, it prints once, which takes a few seconds.
+tabs, `enter` opens everything about one and `q` quits. Without a terminal, or with `--json` or
+`--machine`, it prints once, which takes a few seconds.
+
+The first nine tabs on screen carry a number, and the keys at the bottom say which numbers there
+are ("1-7 go to tab"). Pressing a number takes you to that tab. `g` does the same for the tab under
+the cursor, and so does `enter` on a tab's own page, so arrows, `enter` and `enter` reach any tab
+without a letter.
+
+When rextop runs in a Rex tab, the Rex app you are looking at goes there, also into another
+session, and the keys say "go to tab". From any other terminal Rex only puts the tab in front in
+its session, and the keys say "show in Rex". It is the same when two Rex apps are connected:
+rextop can't tell which one is yours.
+
+A key never reaches another tab than the one you read:
+
+- A number whose tab changed by itself in the last three seconds goes nowhere on the first press.
+  The cursor moves to the tab that has the number now, and the screen names it ("The tabs moved.
+  Press 4 again for Api rate limits"). The same number again goes there. Numbers that kept their
+  tab never wait.
+- When the cursor's own tab closes, the first `g` only names the tab the cursor is on now.
+- Tabs are gone to in the order you pressed, so the last key decides where you end up.
 
 ### `rextop brief [--machine NAME]`
 
