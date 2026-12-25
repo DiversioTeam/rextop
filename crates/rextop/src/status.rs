@@ -7,11 +7,11 @@ use crate::judge::{Judged, Source};
 use crate::reading::{Reading, units};
 
 /// Thousandths of a GB as GB.
-fn gb(mb: u64) -> f64 {
+pub(crate) fn gb(mb: u64) -> f64 {
     f64::from(u32::try_from(mb).unwrap_or(u32::MAX)) / 1000.0
 }
 
-fn memory(memory: &Memory) -> Value {
+pub(crate) fn memory(memory: &Memory) -> Value {
     json!({"free_gb": gb(memory.free_mb), "total_gb": gb(memory.total_mb), "waiting": memory.waiting})
 }
 

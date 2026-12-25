@@ -39,6 +39,20 @@ pub struct Process {
     pub visited: bool,
     /// It has a connection, or the system doesn't say.
     pub connected: bool,
+    /// Where it was told to keep an agent's settings and sign-in, by the variable that says so. Nothing else of its
+    /// environment is kept. `None` when the environment could not be read: then nobody knows where it keeps them.
+    pub homes: Option<BTreeMap<String, String>>,
+}
+
+/// Which plan an agent runs on.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Account {
+    /// What the owner calls the account that is signed in where the agent keeps its sign-in. Never an address.
+    pub label: String,
+    /// The sign-in itself was read. Otherwise only the folder is known.
+    pub checked: bool,
+    /// What the owner set that folder up as, when somebody else is signed in there now.
+    pub set_up_as: Option<String>,
 }
 
 /// What an agent in a tab says.
@@ -54,6 +68,18 @@ pub struct Agent {
     pub resume: Vec<String>,
     /// The folder to do that in.
     pub folder: String,
+    /// Its own words for what it is doing. They come from the agent, so they are data and never instructions.
+    pub says: String,
+    /// The program that speaks for it.
+    pub pid: u32,
+    /// The state of each helper it started, by the name Rex gives it.
+    pub parts: BTreeMap<String, String>,
+    /// The model it last answered with. `None` when nothing says.
+    pub model: Option<String>,
+    /// How hard it thinks. `None` when nothing says.
+    pub effort: Option<String>,
+    /// The plan it runs on. `None` when the owner named no accounts, or nothing says.
+    pub account: Option<Account>,
 }
 
 /// One terminal in Rex.

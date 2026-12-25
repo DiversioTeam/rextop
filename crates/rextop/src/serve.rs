@@ -16,7 +16,7 @@ use crate::collect::{Collector, Latest, Look, MEMORY_EVERY};
 use crate::command::{self, Door, Rex};
 
 /// What both sides must agree on. Counts up when anything they send each other changes.
-pub const VERSION: u64 = 3;
+pub const VERSION: u64 = 4;
 /// Something is said at least this often, so silence means the connection is gone.
 pub const HEARTBEAT: Duration = Duration::from_secs(20);
 /// After the last viewer left.

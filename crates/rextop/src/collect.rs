@@ -8,15 +8,17 @@ use std::time::{Duration, Instant};
 use look::{Ask, Facts, Reply, Scope, words};
 use serde_json::{Value, json};
 
+use crate::accounts::Accounts;
 use crate::brief::{brief, report};
 use crate::command::Rex;
 use crate::history::{Past, folder, open};
 use crate::judge::{Judged, Source, UNTOUCHED, judge};
+use crate::models::Models;
 use crate::processes::Processes;
-use crate::reading::{Process, Reading, Temp};
+use crate::reading::{Process, Reading, Tab, Temp};
 use crate::rex::{Listeners, Tabs};
 use crate::status::status;
-use crate::{sessions, temp};
+use crate::{sessions, tabs, temp};
 
 /// Reading thousands of files is the slowest part, and they change little.
 const TEMP_EVERY: Duration = Duration::from_secs(300);
@@ -25,14 +27,23 @@ const PROGRAMS_EVERY: Duration = Duration::from_secs(15);
 /// Free memory, the cheapest and the first to change.
 pub const MEMORY_EVERY: Duration = Duration::from_secs(2);
 
+/// The program that speaks for an agent. A program number is used again, but not while Rex still says this one does.
+fn speaks_for<'a>(agent: &crate::reading::Agent, processes: &'a [Process]) -> Option<&'a Process> {
+    processes.iter().find(|process| process.pid == agent.pid && agent.pid != 0)
+}
+
 /// Reads the machine again and again.
 pub struct Collector {
     processes: Processes,
     past: Past,
     programs: Option<Instant>,
     tabs: Tabs,
+    accounts: Accounts,
+    models: Models,
     temp: Option<(Instant, Vec<Temp>)>,
     scan: Option<mpsc::Receiver<(Vec<Temp>, Duration)>>,
+    /// Only the tabs are asked for, so the temporary files are left alone and nothing goes into the history.
+    tabs_only: bool,
     latest: Latest,
 }
 
@@ -60,7 +71,18 @@ impl Collector {
         let mut processes = Processes::new()?;
         // CPU use needs two readings.
         processes.read();
-        Ok(Self { processes, past: Past::load(now()), programs: None, tabs: Tabs::default(), temp: None, scan: None, latest: Latest::default() })
+        Ok(Self {
+            processes,
+            past: Past::load(now()),
+            programs: None,
+            tabs: Tabs::default(),
+            accounts: Accounts::default(),
+            models: Models::default(),
+            temp: None,
+            scan: None,
+            tabs_only: false,
+            latest: Latest::default(),
+        })
     }
 
     /// Where the last reading is kept.
@@ -87,8 +109,11 @@ impl Collector {
             _ => self.read(),
         };
         let judged = judge(&reading, self.past.shown(reading.now));
-        // Without a place to save it, the history still works until rextop closes.
-        let _ = self.past.note(reading.now, reading.memory.free_mb, &judged.facts);
+        // Without a place to save it, the history still works until rextop closes. A reading for the tabs alone knows
+        // nothing of the temporary files, and would say they are gone.
+        if !self.tabs_only {
+            let _ = self.past.note(reading.now, reading.memory.free_mb, &judged.facts);
+        }
         let facts = judged.facts.clone();
         *self.latest.0.lock().unwrap_or_else(PoisonError::into_inner) = Some((reading, judged));
         facts
@@ -128,14 +153,32 @@ impl Collector {
         }
     }
 
+    /// Adds to each agent what it runs on: the account, the model and the effort. Rex doesn't know these.
+    fn describe(&mut self, tabs: &mut std::collections::BTreeMap<String, Tab>, processes: &[Process]) {
+        for agent in tabs.values_mut().filter_map(|tab| tab.agent.as_mut()) {
+            let process = speaks_for(agent, processes);
+            // Without its program, or without that program's environment, nobody knows where the agent keeps its sign-in.
+            // The usual folder would be a guess, and a guess must not be shown as checked.
+            agent.account = process.and_then(|process| process.homes.as_ref()).and_then(|homes| self.accounts.of(&agent.app, homes));
+            (agent.model, agent.effort) = self.models.of(agent, process);
+        }
+    }
+
+    /// One reading right now, without waiting for the temporary files. Enough for the tabs.
+    pub fn once(&mut self) {
+        (self.programs, self.tabs_only) = (None, true);
+        self.collect();
+    }
+
     fn read(&mut self) -> Reading {
         self.programs = Some(Instant::now());
         let processes = self.processes.read();
         let (rex_started, mut tabs) = self.tabs.read();
         if let Some(tabs) = &mut tabs {
             sessions::add_missing(tabs, &processes);
+            self.describe(tabs, &processes);
         }
-        let temp = self.temp(&processes);
+        let temp = if self.tabs_only { None } else { self.temp(&processes) };
         let (memory, swap_kb) = self.processes.memory();
         Reading { now: now(), name: machine_name(), memory, swap_kb, processes, rex_started, tabs, temp }
     }
@@ -150,6 +193,10 @@ pub enum Look {
     Json,
     /// For an agent that cleans up.
     Brief,
+    /// Every tab, for reading.
+    Tabs,
+    /// Every tab, for programs.
+    TabsJson,
 }
 
 impl Look {
@@ -160,13 +207,15 @@ impl Look {
             Self::Text => "text",
             Self::Json => "json",
             Self::Brief => "brief",
+            Self::Tabs => "tabs",
+            Self::TabsJson => "tabs-json",
         }
     }
 
     /// The other way around.
     #[must_use]
     pub fn from_word(word: &str) -> Option<Self> {
-        [Self::Text, Self::Json, Self::Brief].into_iter().find(|look| look.word() == word)
+        [Self::Text, Self::Json, Self::Brief, Self::Tabs, Self::TabsJson].into_iter().find(|look| look.word() == word)
     }
 }
 
@@ -209,11 +258,15 @@ impl Latest {
     #[must_use]
     pub fn text(&self, look: Look) -> Option<String> {
         let latest = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let (reading, judged) = latest.as_ref().filter(|(reading, _)| reading.temp.is_some())?;
+        // The tabs don't wait for the temporary files, which can take a while to count.
+        let about_tabs = matches!(look, Look::Tabs | Look::TabsJson);
+        let (reading, judged) = latest.as_ref().filter(|(reading, _)| about_tabs || reading.temp.is_some())?;
         Some(match look {
             Look::Text => report(reading, judged),
             Look::Json => format!("{:#}", status(reading, judged)),
             Look::Brief => brief(reading, judged, &Scope::WholeMachine),
+            Look::Tabs => tabs::text(reading),
+            Look::TabsJson => format!("{:#}", tabs::tabs(reading)),
         })
     }
 
@@ -273,5 +326,23 @@ impl Latest {
             }
             Ask::NextMachine | Ask::PreviousMachine | Ask::Quit => (say(words!(Fact, "There is only one machine")), None),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::reading::Agent;
+
+    #[test]
+    fn an_agent_without_a_readable_program_has_no_known_folders() {
+        let folders = |agent: &Agent, processes: &[Process]| speaks_for(agent, processes).and_then(|process| process.homes.clone());
+        let agent = Agent { pid: 7, ..Agent::default() };
+        let program = |pid, homes| Process { pid, homes, ..Process::default() };
+        let moved = std::collections::BTreeMap::from([("CODEX_HOME".to_owned(), "/accounts/two".to_owned())]);
+        assert_eq!(folders(&agent, &[program(7, Some(moved.clone()))]), Some(moved.clone()));
+        assert_eq!(folders(&agent, &[program(7, None)]), None, "its environment could not be read");
+        assert_eq!(folders(&agent, &[program(8, Some(moved.clone()))]), None, "its program is gone");
+        assert_eq!(folders(&Agent::default(), &[program(0, Some(moved))]), None, "Rex didn't say which program");
     }
 }
