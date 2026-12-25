@@ -2857,3 +2857,19 @@ fn a_closed_group_keeps_its_mark_and_names_the_key_on_the_smallest_screen() {
     let small = tabs_at(&board, 38, 24, &[Key::Down, Key::Down, Key::Down, Key::Down, Key::Down, Key::Down, Key::Down, Key::Down]).1.text();
     assert!(small.lines().any(|line| line.contains("Quiet") && line.contains("w 1 wrong account") && line.trim_end().ends_with('▸')), "{small}");
 }
+
+#[test]
+fn what_is_above_counts_every_tab_once_and_still_names_the_key() {
+    let board = board();
+    // Far down on the smallest screen: three who wait, two finished and two working are above, one of them on
+    // the wrong account. All seven are counted, and the key that finds that one is still named.
+    let (_, tiles) = tabs_at(&board, 38, 20, &[Key::Char('m'), Key::Down, Key::Down, Key::Char('m')]);
+    let text = tiles.text();
+    let above = text.lines().nth(2).expect("the line under the machine");
+    assert!(above.contains("↑ 3 need you, 4 more") && above.contains(" w 1 wrong"), "{text}");
+    assert!(above.chars().count() <= 38, "{above}");
+    // With room for it, in full words.
+    let (_, wide) = tabs_at(&board, 60, 20, &[Key::Char('m'), Key::Down, Key::Down, Key::Char('m')]);
+    let wide = wide.text();
+    assert!(wide.lines().nth(2).is_some_and(|line| !line.contains("need you") || line.contains("on the wrong account") || !line.contains(" w ")), "{wide}");
+}

@@ -378,13 +378,17 @@ fn further(arrow: &str, counts: [usize; 5], astray: usize, width: usize) -> Stri
         // Somebody who waits is said before an account is: that one has waited longest for the owner. Where the
         // line has room for both in fewer words, it says both.
         if kept == 1 && astray > 0 && counts[0] > 0 {
-            let both = format!("  {arrow} {} need you · w {astray} wrong account", counts[0]);
-            if both.width() <= width {
-                return both;
-            }
+            // Every tab that is out of sight is counted once: those who wait, then the rest. The key that finds
+            // the wrong account comes after them, in as many words as fit.
             let rest = total - counts[0];
             let more = if rest > 0 { format!(", {rest} more") } else { String::new() };
-            return cut(&format!("  {arrow} {} need you{more}", counts[0]), width);
+            let counted = format!("  {arrow} {} need you{more}", counts[0]);
+            for wrong in [format!(" · w {astray} on the wrong account"), format!(" · w {astray} wrong account"), format!(" · w {astray} wrong")] {
+                if counted.width() + wrong.width() <= width {
+                    return counted + &wrong;
+                }
+            }
+            return cut(&counted, width);
         }
         kept -= 1;
     }
