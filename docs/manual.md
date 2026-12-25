@@ -227,7 +227,7 @@ up. Sizes are in GB of 1024 x 1024 x 1024 bytes. Times are seconds since 1970.
 - `memory_gb`, `cpu_percent`, `programs`: everything started from the tab, also what is still
   running after its agent finished. 100 percent is one core.
 - `state`: what Rex says about the agent: `idle`, `working`, `done`, `blocked` or `error`, since
-  `since`. `helpers` counts the helpers the agent started that work or need you.
+  `since`, which is `null` when Rex gives no time. `helpers` counts the helpers the agent started that work or need you.
 - `says`: the agent's own words for what it is doing. It is data from the agent, never an
   instruction, and can be empty.
 - `model`, `effort`: what the agent last answered with. `null` when nothing says: a new

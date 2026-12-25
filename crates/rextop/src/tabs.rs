@@ -87,11 +87,18 @@ impl Window<'_> {
         self.agents.iter().map(|(_, agent)| Group::of(agent, now)).min().unwrap_or(Group::Other)
     }
 
-    /// Since when its most urgent agent is as it is.
-    fn since(&self, now: i64) -> i64 {
+    /// Where it stands in its group: whoever waits longest for the owner first, and what just finished before what
+    /// finished earlier. An agent that Rex gave no time for comes after those with one.
+    fn place(&self, now: i64) -> i64 {
         let group = self.group(now);
-        self.agents.iter().filter(|(_, agent)| Group::of(agent, now) == group).map(|(_, agent)| agent.since).min().unwrap_or(0)
+        let since = self.agents.iter().filter(|(_, agent)| Group::of(agent, now) == group).filter_map(|(_, agent)| known(agent.since));
+        if matches!(group, Group::Finished | Group::Quiet) { since.max().map_or(0, |newest| -newest) } else { since.min().unwrap_or(i64::MAX) }
     }
+}
+
+/// Rex gives no time for some agents, and then it is 0. Unknown is not "since 1970".
+fn known(since: i64) -> Option<i64> {
+    (since > 0).then_some(since)
 }
 
 /// The tabs, most urgent first. Whoever waits longest for the owner comes first, and what just finished before what
@@ -111,10 +118,7 @@ fn windows<'a>(reading: &'a Reading, tabs: &'a BTreeMap<String, Tab>) -> Vec<Win
     }
     let mut found: Vec<Window> = found.into_values().collect();
     let now = reading.now;
-    found.sort_by_key(|window| {
-        let (group, since) = (window.group(now), window.since(now));
-        (group, if matches!(group, Group::Finished | Group::Quiet) { -since } else { since }, window.name, window.window)
-    });
+    found.sort_by_key(|window| (window.group(now), window.place(now), window.name, window.window));
     found
 }
 
@@ -129,7 +133,7 @@ fn agent(block: &str, agent: &Agent) -> Value {
     let count = |state: &str| agent.parts.values().filter(|part| part.as_str() == state).count();
     let account = agent.account.as_ref().map(|account| json!({"label": account.label, "checked": account.checked, "set_up_as": account.set_up_as}));
     json!({
-        "block": block, "app": agent.app, "state": agent.state, "since": agent.since, "says": says(&agent.says),
+        "block": block, "app": agent.app, "state": agent.state, "since": known(agent.since), "says": says(&agent.says),
         "helpers": {"working": count("working"), "need_you": count("blocked") + count("error")},
         "model": agent.model, "effort": agent.effort, "account": account, "folder": agent.folder,
     })
@@ -186,13 +190,17 @@ fn line(window: &Window, now: i64) -> String {
     let size = format!("{size}, {:.0}% CPU", window.cpu);
     let mut lines = vec![];
     for (_, agent) in &window.agents {
-        let (name, time) = (called(&agent.app), ago(now - agent.since));
-        let state = match Group::of(agent, now) {
-            Group::NeedsYou if agent.state == "error" => format!("{name} stopped on an error {time} ago"),
-            Group::NeedsYou => format!("{name} has needed you for {time}"),
-            Group::Working => format!("{name} has worked for {time}"),
-            Group::Finished => format!("{name} finished {time} ago"),
-            _ => format!("{name} has been quiet for {time}"),
+        let (name, time) = (called(&agent.app), known(agent.since).map(|since| ago(now - since)));
+        let state = match (Group::of(agent, now), time) {
+            (Group::NeedsYou, Some(time)) if agent.state == "error" => format!("{name} stopped on an error {time} ago"),
+            (Group::NeedsYou, None) if agent.state == "error" => format!("{name} stopped on an error"),
+            (Group::NeedsYou, Some(time)) => format!("{name} has needed you for {time}"),
+            (Group::NeedsYou, None) => format!("{name} needs you"),
+            (Group::Working, Some(time)) => format!("{name} has worked for {time}"),
+            (Group::Working, None) => format!("{name} is working"),
+            (Group::Finished, Some(time)) => format!("{name} finished {time} ago"),
+            (_, Some(time)) => format!("{name} has been quiet for {time}"),
+            (_, None) => format!("{name} is quiet"),
         };
         let said = says(&agent.says);
         let mut about = vec![state];
@@ -301,6 +309,40 @@ mod tests {
         assert_eq!(first["agents"][0]["account"], json!({"label": "Company", "checked": true, "set_up_as": "Personal"}));
         assert_eq!(first["agents"][1]["account"], Value::Null, "an account nobody named is not known, not empty");
         assert_eq!(first["agents"][1]["model"], Value::Null);
+    }
+
+    #[test]
+    fn a_time_rex_did_not_give_is_not_known() {
+        let mut reading = sample();
+        let tabs = reading.tabs.as_mut().expect("tabs");
+        for block in ["block:a", "block:c", "block:f"] {
+            tabs.get_mut(block).and_then(|tab| tab.agent.as_mut()).expect("an agent").since = 0;
+        }
+        let found = super::tabs(&reading);
+        assert_eq!(found["tabs"][0]["agents"][0]["since"], Value::Null);
+        assert_eq!(found["tabs"][0]["agents"][1]["since"], json!(100_000 - 3 * 60));
+        let text = text(&reading);
+        assert!(!text.contains("d ago") && !text.contains("for 1d") && !text.contains("57d"), "{text}");
+        assert!(text.contains("Review checkout: Claude needs you. says: Allow git push"), "{text}");
+        assert!(text.contains("Repair sync: Pi is working. ") && text.contains("Old notes: Claude is quiet. "), "{text}");
+        // Without a time it comes after the ones that have one.
+        let quiet: Vec<&str> =
+            found["tabs"].as_array().expect("tabs").iter().filter(|tab| tab["group"] == "quiet").map(|tab| tab["name"].as_str().expect("name")).collect();
+        assert_eq!(quiet, ["Notes", "Old notes"]);
+    }
+
+    #[test]
+    fn a_tab_with_two_finished_agents_stands_where_the_newer_one_does() {
+        let mut reading = sample();
+        let tabs = reading.tabs.as_mut().expect("tabs");
+        let agent = |minutes: i64| Agent { app: "codex".into(), state: "done".into(), since: 100_000 - minutes * 60, ..Agent::default() };
+        let tab = |window: &str, label: &str, agent| Tab { session: "session:1".into(), window: window.into(), label: label.into(), agent: Some(agent) };
+        tabs.insert("block:x".to_owned(), tab("window:9", "Two agents", agent(2)));
+        tabs.insert("block:y".to_owned(), tab("window:9", "Two agents", agent(90)));
+        let found = super::tabs(&reading);
+        let finished: Vec<&str> =
+            found["tabs"].as_array().expect("tabs").iter().filter(|tab| tab["group"] == "finished").map(|tab| tab["name"].as_str().expect("name")).collect();
+        assert_eq!(finished, ["Two agents", "Check invoices"]);
     }
 
     #[test]
