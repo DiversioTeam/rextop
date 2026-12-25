@@ -121,6 +121,13 @@ nothing closed that can't be resumed.
   moves and whatever you scroll to. A key that could mean another tab than the one you read
   first says which tab it means now.
 
+What holds the memory is on the same screen. The first line says what all tabs hold together
+and names the tab that holds the most, with the key that goes to it. Every group says what its
+tabs hold. **`m`** lists every tab, the one that holds the most first, with what its agent is
+doing, and says what the tabs take of the processor ("2.9 of 16 cores"):
+
+![rextop tabs saying what each tab holds, and the list by memory, with invented data](docs/tabs-memory.gif)
+
 It fits the screen it gets, from a wide monitor down to 38 columns, the width of a phone. What
 is above or below the screen is said in words, so nobody who waits is missed:
 
