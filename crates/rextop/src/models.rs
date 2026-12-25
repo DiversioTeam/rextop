@@ -62,6 +62,26 @@ fn said(kind: Kind, line: &str) -> Option<Said> {
     found.0.is_some().then_some(found)
 }
 
+/// Where the last whole line ends. A line that is still being written is read the next time, when all of it is there.
+fn whole(path: &Path, from: u64, len: u64) -> u64 {
+    let read = || {
+        let mut file = fs::File::open(path).ok()?;
+        let mut end = len;
+        while end > from {
+            let start = end.saturating_sub(BACK[0]).max(from);
+            file.seek(SeekFrom::Start(start)).ok()?;
+            let mut bytes = vec![];
+            file.by_ref().take(end - start).read_to_end(&mut bytes).ok()?;
+            if let Some(at) = bytes.iter().rposition(|byte| *byte == b'\n') {
+                return Some(start + at as u64 + 1);
+            }
+            end = start;
+        }
+        Some(from)
+    };
+    read().unwrap_or(from)
+}
+
 /// The last line that says it, in the part of the file after `from`.
 fn last(kind: Kind, path: &Path, from: u64, len: u64) -> Option<Said> {
     let mut file = fs::File::open(path).ok()?;
@@ -144,6 +164,7 @@ impl Models {
     fn read(&mut self, kind: Kind, path: &Path) -> Said {
         let len = fs::metadata(path).map(|file| file.len()).unwrap_or(0);
         let (from, before) = self.seen.get(path).filter(|(seen, _)| *seen <= len).cloned().unwrap_or_default();
+        let len = whole(path, from, len);
         let found = if from == len { before } else { last(kind, path, from, len).or_else(|| before.0.is_some().then_some(before)).unwrap_or_default() };
         self.seen.insert(path.to_owned(), (len, found.clone()));
         found
@@ -152,7 +173,9 @@ impl Models {
     /// Model and effort of an agent, each `None` when nothing says. `process` is the program that speaks for it.
     pub fn of(&mut self, agent: &Agent, process: Option<&Process>) -> Said {
         let words: Vec<String> = process.map(|process| process.command.split_whitespace().map(str::to_owned).collect()).unwrap_or_default();
-        let asked = (after(&words, &["--model", "-m"]).map(str::to_owned), after(&words, &["--effort"]).map(str::to_owned));
+        // A command can hold anything. Only what could be the name of a model gets out of it.
+        let named = |names: &[&str]| after(&words, names).and_then(|text| word(&Value::from(text)));
+        let asked = (named(&["--model", "-m"]), named(&["--effort"]));
         let Some(kind) = kind(&agent.app) else { return asked };
         let (variable, usual) = if kind == Kind::Claude { ("CLAUDE_CONFIG_DIR", ".claude") } else { ("CODEX_HOME", ".codex") };
         let told = process.and_then(|process| process.homes.as_ref()?.get(variable)).map(PathBuf::from);
@@ -224,9 +247,26 @@ mod tests {
         assert_eq!(models.of(&agent, Some(&process)), both("first-1", "low"), "nothing new was said, so the old answer stands");
         fs::write(&file, answer("first-1") + &long + &long + &answer("second-2")).expect("a file");
         assert_eq!(models.of(&agent, Some(&process)), both("second-2", "low"));
+        // An answer that is still being written is read once all of it is there.
+        let (third, written) = (answer("third-3"), answer("first-1") + &long + &long + &answer("second-2"));
+        fs::write(&file, written.clone() + &third[..20]).expect("a file");
+        assert_eq!(models.of(&agent, Some(&process)), both("second-2", "low"));
+        fs::write(&file, written + &third).expect("a file");
+        assert_eq!(models.of(&agent, Some(&process)), both("third-3", "low"));
         // Moved to another folder since: the file stays where the conversation began.
         let moved = Agent { folder: "/work/other".into(), ..agent.clone() };
-        assert_eq!(Models::default().of(&moved, Some(&process)).0.as_deref(), Some("second-2"));
+        assert_eq!(Models::default().of(&moved, Some(&process)).0.as_deref(), Some("third-3"));
+    }
+
+    #[test]
+    fn a_command_only_gives_what_could_be_the_name_of_a_model() {
+        let of = |command: &str| {
+            Models::default().of(&Agent { app: "pi".into(), ..Agent::default() }, Some(&Process { command: command.to_owned(), ..Process::default() }))
+        };
+        assert_eq!(of("pi --model small-1 --effort high"), both("small-1", "high"));
+        assert_eq!(of("pi -m \u{1b}[2Jgone"), (None, None), "nothing that could draw");
+        assert_eq!(of(&format!("pi -m {}", "x".repeat(200))), (None, None));
+        assert_eq!(of("pi -m <none> --effort caf\u{e9}"), (None, None));
     }
 
     #[test]
