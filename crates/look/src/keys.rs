@@ -169,6 +169,11 @@ pub(crate) fn of_group(facts: &Facts, verdict: Verdict) -> impl Iterator<Item = 
 
 impl Ask {
     /// What comes next is about another machine.
+    /// Whether it takes the owner to a tab.
+    pub(crate) const fn goes(&self) -> bool {
+        matches!(self, Self::ShowTab(_) | Self::GoToTab(_))
+    }
+
     pub(crate) const fn switches(&self) -> bool {
         matches!(self, Self::NextMachine | Self::PreviousMachine)
     }

@@ -387,6 +387,40 @@ pub fn watch(
     show(pause, bell, collect, answer)
 }
 
+/// Answers what the owner asked for, and sends each answer back as news.
+fn serve(asked: Receiver<(Ask, Name)>, answer: impl Fn(Ask, Name) -> Option<Reply> + Send + Sync + 'static, send: &Sender<News>, hurry: &Sender<()>) {
+    fn reply(ask: Ask, machine: Name, answer: &dyn Fn(Ask, Name) -> Option<Reply>, send: &Sender<News>, hurry: &Sender<()>) -> bool {
+        let switches = ask.switches();
+        match answer(ask, machine) {
+            Some(reply) => send.send(News::Answer(reply, switches)).is_ok(),
+            None => hurry.send(()).is_ok(),
+        }
+    }
+    let answer = Arc::new(answer);
+    // Going to a tab happens in the order it was asked for. Side by side, two quick keys could finish either way
+    // round, and the owner would end up in the tab they pressed first.
+    let (lane, in_turn) = channel::<(Ask, Name)>();
+    {
+        let (answer, send, hurry) = (Arc::clone(&answer), send.clone(), hurry.clone());
+        thread::spawn(move || {
+            for (ask, machine) in in_turn {
+                reply(ask, machine, &*answer, &send, &hurry);
+            }
+        });
+    }
+    for (ask, machine) in asked {
+        if ask.goes() {
+            if lane.send((ask, machine)).is_err() {
+                return;
+            }
+            continue;
+        }
+        let (answer, send, hurry) = (Arc::clone(&answer), send.clone(), hurry.clone());
+        // Each on its own, so a machine that is slow to answer doesn't hold up the way to another.
+        thread::spawn(move || reply(ask, machine, &*answer, &send, &hurry));
+    }
+}
+
 fn show<S: Shown>(
     pause: Duration,
     (hurry, hurried): (Sender<()>, Receiver<()>),
@@ -414,18 +448,7 @@ fn show<S: Shown>(
             let _ = hurried.recv_timeout(pause);
         }
     });
-    thread::spawn(move || {
-        let answer = Arc::new(answer);
-        for (ask, machine) in asked {
-            let (answer, send, hurry) = (Arc::clone(&answer), send.clone(), hurry.clone());
-            // Each on its own, so a machine that is slow to answer doesn't hold up the way to another.
-            let switches = ask.switches();
-            thread::spawn(move || match answer(ask, machine) {
-                Some(reply) => send.send(News::Answer(reply, switches)).is_ok(),
-                None => hurry.send(()).is_ok(),
-            });
-        }
-    });
+    thread::spawn(move || serve(asked, answer, &send, &hurry));
     let whole_frames = |begin| {
         if begin { execute!(io::stdout(), BeginSynchronizedUpdate) } else { execute!(io::stdout(), EndSynchronizedUpdate).and_then(|()| io::stdout().flush()) }
     };
@@ -440,6 +463,33 @@ mod tests {
 
     fn others_age(facts: &Facts) -> u64 {
         if let State::Seen { memory, .. } = facts.machine.others[0].state { memory.minutes_old } else { 0 }
+    }
+
+    #[test]
+    fn the_last_tab_asked_for_is_where_rex_ends_up() {
+        use crate::facts::Id;
+        let (asks, asked) = channel();
+        let (send, news) = channel();
+        let (hurry, _hurried) = channel();
+        // Rex is slow for the first tab and quick for the second.
+        let answer = |ask: Ask, _: Name| {
+            if ask == Ask::ShowTab(Id(1)) {
+                thread::sleep(Duration::from_millis(150));
+            }
+            let Ask::ShowTab(Id(id)) = ask else { return None };
+            Some(Reply { note: crate::words!(Fact, "Went to {}", id), copy: None })
+        };
+        thread::spawn(move || serve(asked, answer, &send, &hurry));
+        for id in [1, 2] {
+            asks.send((Ask::ShowTab(Id(id)), crate::words!(Name, "atlas"))).expect("sent");
+        }
+        let order: Vec<String> = (0..2)
+            .map(|_| match news.recv_timeout(Duration::from_secs(5)) {
+                Ok(News::Answer(reply, _)) => reply.note.as_str().to_owned(),
+                _ => panic!("no answer"),
+            })
+            .collect();
+        assert_eq!(order, ["Went to 1", "Went to 2"]);
     }
 
     #[test]
