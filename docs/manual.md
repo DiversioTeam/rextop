@@ -102,10 +102,15 @@ back. Rows stay where they are while sizes only tremble: a tab moves up when it 
 more than a fifth than one above it.
 
 What a tab takes of the processor is said as a part of the machine ("1.8 of 16 cores"), in the
-list and on the tab's page ("1.8 of 16 cores, 11% of this machine"). A tile says it only when
-it is news: an agent at work from a quarter of the machine, any other tab from half a core,
-which means something was left running. Under half a core the page says "Almost idle". On
-another machine the number of its cores is not known, and the figure stands alone.
+list and on the tab's page ("1.8 of 16 cores, 11% of this machine"). The list's first line says
+what all tabs take together. A tile says it only when it is news: an agent at work from a
+quarter of the machine, any other tab from half a core, which means something was left running.
+The page gives the figure however small, and says "Almost idle" only for what rounds to
+nothing. A tab where nothing runs has no figure. On another machine the number of its cores is
+not known, and the figure stands alone.
+
+Never more than six keys are named on the last line. Where it has no room for `m`, a line
+above it names the key. A key's age counts from when it was typed.
 
 When rextop runs in a Rex tab, the Rex app you are looking at goes there, also into another
 session, and the keys say "go to tab". From any other terminal Rex only puts the tab in front in

@@ -285,7 +285,7 @@ pub(crate) fn drive<B: Backend, S: Shown>(
     theme: Theme,
     news: &Receiver<News>,
     newest: &Newest<S>,
-    asks: &Sender<(Ask, Name)>,
+    asks: &Sender<(Ask, Name, Instant)>,
     mut around: impl FnMut(bool) -> io::Result<()>,
 ) -> io::Result<usize>
 where
@@ -357,7 +357,7 @@ where
                         // With the machine on screen, because another one may be there by the time this is done.
                         Some(ask) => {
                             switching = ask.switches().then(Instant::now);
-                            asks.send((ask, facts.as_ref().map_or_else(|| Name::fit(""), |facts| facts.name().clone()))).unwrap_or_default();
+                            asks.send((ask, facts.as_ref().map_or_else(|| Name::fit(""), |facts| facts.name().clone()), typed)).unwrap_or_default();
                         }
                         None => {}
                     }
@@ -437,12 +437,13 @@ pub fn watch(
     show(pause, bell, collect, answer)
 }
 
-/// How old a key for a tab may be when Rex gets to it. Rex then has as long again to say which app is here, so a
-/// key never moves anything more than a second after it was pressed.
+/// How old a key for a tab may be when Rex gets to it, counted from when it was typed: the wait for the screen
+/// and the wait behind another key are one wait. Rex then has as long again to say which app is here, so it is
+/// asked to move the app within a second of the key or not at all.
 const STALE: Duration = Duration::from_millis(500);
 
 /// Answers what the owner asked for, and sends each answer back as news.
-fn serve(asked: Receiver<(Ask, Name)>, answer: impl Fn(Ask, Name) -> Option<Reply> + Send + Sync + 'static, send: &Sender<News>, hurry: &Sender<()>) {
+fn serve(asked: Receiver<(Ask, Name, Instant)>, answer: impl Fn(Ask, Name) -> Option<Reply> + Send + Sync + 'static, send: &Sender<News>, hurry: &Sender<()>) {
     fn reply(ask: Ask, machine: Name, answer: &dyn Fn(Ask, Name) -> Option<Reply>, send: &Sender<News>, hurry: &Sender<()>) -> bool {
         let switches = ask.switches();
         match answer(ask, machine) {
@@ -474,9 +475,9 @@ fn serve(asked: Receiver<(Ask, Name)>, answer: impl Fn(Ask, Name) -> Option<Repl
             }
         });
     }
-    for (ask, machine) in asked {
+    for (ask, machine, typed) in asked {
         if ask.goes() {
-            if lane.send((ask, machine, Instant::now())).is_err() {
+            if lane.send((ask, machine, typed)).is_err() {
                 return;
             }
             continue;
@@ -496,7 +497,7 @@ fn show<S: Shown>(
     let theme = theme(std::env::var_os("NO_COLOR").as_deref());
     let mut terminal = ratatui::try_init().inspect_err(|_| ratatui::restore())?;
     let (send, news) = channel();
-    let (asks, asked) = channel::<(Ask, Name)>();
+    let (asks, asked) = channel::<(Ask, Name, Instant)>();
     let (keys, facts) = (send.clone(), send.clone());
     let newest = Newest::<S>::default();
     let slot = Arc::clone(&newest);
@@ -548,7 +549,7 @@ mod tests {
         for (at, id) in tabs.iter().enumerate() {
             // Both asks of the tiles go one at a time: from inside Rex and from any other terminal.
             let ask = if id % 2 == 0 { Ask::GoIn(Id(*id), 1) } else { Ask::ShowTab(Id(*id)) };
-            asks.send((ask, crate::words!(Name, "atlas"))).expect("sent");
+            asks.send((ask, crate::words!(Name, "atlas"), Instant::now())).expect("sent");
             // The first is with Rex by the time the others are pressed.
             if at == 0 {
                 thread::sleep(Duration::from_millis(60));
@@ -567,6 +568,21 @@ mod tests {
         assert_eq!(asked_for(&[1, 2], Duration::from_millis(150)), ["Went to 1", "Went to 2"]);
         // Of the keys pressed while Rex was busy with the first, only the last one counts.
         assert_eq!(asked_for(&[1, 2, 3], Duration::from_millis(150)), ["Went to 1", "Went to 3"]);
+    }
+
+    #[test]
+    fn a_key_is_as_old_as_when_it_was_typed() {
+        use crate::facts::Id;
+        // The screen got to this key late and Rex is free. The wait before counts: the owner has moved on.
+        let (asks, asked) = channel();
+        let (send, news) = channel();
+        let (hurry, _hurried) = channel();
+        let answer = |_: Ask, _: Name| Some(Reply { note: crate::words!(Fact, "Went"), copy: None });
+        thread::spawn(move || serve(asked, answer, &send, &hurry));
+        let typed = Instant::now().checked_sub(Duration::from_millis(600)).expect("a moment ago");
+        asks.send((Ask::GoIn(Id(2), 1), crate::words!(Name, "atlas"), typed)).expect("sent");
+        let Ok(News::Answer(reply, _)) = news.recv_timeout(Duration::from_secs(2)) else { panic!("no answer") };
+        assert_eq!(reply.note.as_str(), "Rex was slow, so that key was dropped");
     }
 
     #[test]

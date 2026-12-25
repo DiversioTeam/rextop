@@ -8,7 +8,7 @@ use crate::board::{Account, Board, Doing, Tile, Turn, Worker};
 use crate::facts::{Health, Id};
 use crate::keys::{Ask, Key};
 use crate::paint::{Ground, Line, Picture, Tone};
-use crate::screens::{Hint, about, bar, health, hints, of_total, size, span, wrap};
+use crate::screens::{Hint, about, bar, health, hints, of_total, span, wrap};
 use crate::words::{Fact, both_ends, cut};
 
 /// Below this a tile is the whole width and three lines.
@@ -67,7 +67,8 @@ fn tile_keys(reach: bool, width: usize, numbers: Option<(usize, usize)>, astray:
             let range = range(low, high);
             [
                 if astray {
-                    vec![(range, goes(reach)), ("arrows", "pick"), ("g", short), ("enter", "details"), ("m", "memory"), ("w", "wrong account"), ("q", "quit")]
+                    // Never more than six: here the arrows and enter share one hint, as they do on a narrow screen.
+                    vec![(range, goes(reach)), ("arrows enter", "details"), ("g", short), ("m", "memory"), ("w", "wrong account"), ("q", "quit")]
                 } else {
                     vec![]
                 },
@@ -159,20 +160,26 @@ fn gb(mb: u64) -> String {
 /// How much of the processor, as a part of the machine's cores: a figure without what it is a part of says
 /// nothing. Empty below half a core, which is nothing to tell. Never a percent over a hundred.
 fn cores(cpu: u32, of: u32) -> String {
-    if cpu < 50 {
-        return String::new();
-    }
+    if cpu < 50 { String::new() } else { part(cpu, of) }
+}
+
+/// The figure itself, however small.
+fn part(cpu: u32, of: u32) -> String {
     let used = format!("{}.{}", (cpu + 5) / 100, (cpu + 5) % 100 / 10);
     if of > 0 { format!("{used} of {of} cores") } else { format!("{used} cores") }
 }
 
 /// The same for a tab's own page, where there is room to say what it comes to.
-fn processor(cpu: u32, of: u32) -> String {
+fn processor(cpu: u32, of: u32, room: usize) -> String {
     let share = (cpu + of / 2).checked_div(of).unwrap_or(0);
+    // "Almost idle" only for what rounds to nothing. Half a core is a lot on a small machine.
     match cpu {
-        0..50 => "Almost idle".to_owned(),
-        _ if share >= 1 => format!("{}, {share}% of this machine", cores(cpu, of)),
-        _ => cores(cpu, of),
+        0..5 => "Almost idle".to_owned(),
+        _ if share >= 1 => {
+            let long = format!("{}, {share}% of this machine", part(cpu, of));
+            if long.width() <= room { long } else { format!("{}, {share}%", part(cpu, of)) }
+        }
+        _ => part(cpu, of),
     }
 }
 
@@ -246,8 +253,12 @@ fn tile(tile: &Tile, width: usize, tall: bool, picked: bool, number: Option<usiz
     };
     if matches!(turn, Turn::Quiet) {
         // An agent that rests gets one line. Its account still matters: it holds that plan's window.
-        let nothing = if tile.programs == 0 { "nothing running" } else { "" };
-        let who = who(worker, &label, nothing, false, room);
+        // What it left running is the news on this line, so the agent's name gives way to it.
+        let who = match (tile.programs, cpu.is_empty()) {
+            (0, _) => who(worker, &label, "nothing running", false, room),
+            (_, true) => who(worker, &label, "", false, room),
+            (_, false) => fit(&[who(worker, &label, "", false, room.saturating_sub(cpu.width() + 3)), cpu.clone()], room),
+        };
         lines.push(sized(who_line(edge(), &who, &label, wrong)));
         return lines.into_iter().map(|line| line.pad(width).on(ground)).collect();
     }
@@ -270,7 +281,11 @@ fn tile(tile: &Tile, width: usize, tall: bool, picked: bool, number: Option<usiz
         lines.pop();
         lines.push(edge().add(Tone::Plain, first));
         lines.push(edge().add(Tone::Plain, both_ends(&rest, inner)));
-        let who = who(worker, &label, "", false, room);
+        let who = if cpu.is_empty() {
+            who(worker, &label, "", false, room)
+        } else {
+            fit(&[who(worker, &label, "", false, room.saturating_sub(cpu.width() + 3)), cpu.clone()], room)
+        };
         lines.push(sized(who_line(edge(), &who, &label, wrong)));
     } else if tall && wrong {
         // The wrong account gets a line of its own.
@@ -400,8 +415,26 @@ fn header(board: &Board, width: usize, largest: Option<(&Tile, Option<usize>)>) 
 fn reason(tile: &Tile, of: u32, room: usize) -> (String, bool) {
     let astray = tile.workers.iter().find(|worker| worker.wrong()).and_then(|worker| worker.account.as_ref()).map(account);
     let loud = astray.is_some();
-    if let Some((label, _)) = astray.filter(|(label, _)| label.width() <= room) {
-        return (label, true);
+    // Somebody who waits says so in words before the account does: weight and color alone say nothing without
+    // colors. What the tab takes of the processor comes last, where there is room.
+    let waits = match tile.lead().map(|worker| worker.doing) {
+        Some(Doing::Asks) => "needs you",
+        Some(Doing::Failed) => "error",
+        _ => "",
+    };
+    if let Some((label, _)) = astray.clone() {
+        let forms = [
+            vec![waits.to_owned(), label.clone(), cores(tile.cpu, of)],
+            vec![waits.to_owned(), label.clone()],
+            if waits.is_empty() { vec![label] } else { vec![waits.to_owned(), "wrong account".to_owned()] },
+            if waits.is_empty() { vec![] } else { vec![waits.to_owned(), "wrong".to_owned()] },
+            // On the narrowest rows the line above the keys says that an account is wrong, and the row that it waits.
+            vec![waits.to_owned()],
+        ];
+        let joined = forms.into_iter().map(|form| form.into_iter().filter(|piece| !piece.is_empty()).collect::<Vec<_>>().join(" · "));
+        if let Some(fitting) = joined.into_iter().find(|text| !text.is_empty() && text.width() <= room) {
+            return (fitting, true);
+        }
     }
     let Some(worker) = tile.lead() else {
         let what = if tile.programs == 0 { "nothing running".to_owned() } else { programs(tile.programs) };
@@ -789,6 +822,17 @@ impl Grid {
 
     /// Gives the tabs in sight a number, if one is free. A tab keeps its number until it closes. The number of a tab
     /// that closed is kept away from other tabs for a while, because somebody may have read it a moment ago.
+    /// A question is about one key and one tab. When that key no longer means that tab, the words would lie.
+    fn keep_question(&mut self) {
+        let holds = |question: &Question| match question.key {
+            Key::Char(number @ '1'..='9') => self.slots[number as usize - '1' as usize] == Some(question.id),
+            _ => self.spot == Some(Spot::Tile(question.id)),
+        };
+        if self.question.as_ref().is_some_and(|question| !holds(question)) {
+            self.question = None;
+        }
+    }
+
     fn assign(&mut self, board: &Board, visible: &[(Id, Turn)]) {
         let now = Instant::now();
         for at in 0..NUMBERED {
@@ -1087,15 +1131,8 @@ impl Grid {
         };
         let in_sight = plan.visible(self.top, room);
         self.assign(board, &in_sight);
+        self.keep_question();
         let slots = self.slots;
-        // A question is about one key and one tab. When that key no longer means that tab, the words would lie.
-        let holds = |question: &Question| match question.key {
-            Key::Char(number @ '1'..='9') => slots[number as usize - '1' as usize] == Some(question.id),
-            _ => self.spot == Some(Spot::Tile(question.id)),
-        };
-        if self.question.as_ref().is_some_and(|question| !holds(question)) {
-            self.question = None;
-        }
         let number = |id: Id| slots.iter().position(|slot| *slot == Some(id)).map(|at| at + 1);
         // With its number, when it has one: that key goes there.
         let largest = most(board);
@@ -1171,9 +1208,23 @@ impl Grid {
         out.extend(body);
         let text = further("↓", hidden, astray, width);
         let beside = spare && !text.is_empty() && self.noted().is_some();
+        // The keys name the numbers that can be read on screen now.
+        let numbers = (1..=NUMBERED).filter(|number| self.slots[number - 1].is_some_and(|id| in_sight.iter().any(|(one, _)| *one == id)));
+        let keys = match self.spot {
+            Some(Spot::Fold(_)) if width >= 56 => FOLD_KEYS.to_vec(),
+            Some(Spot::Fold(_)) => FOLD_KEYS[1..].to_vec(),
+            _ => {
+                let beside = plan.bands.iter().any(|band| matches!(band, Band::Tiles { tiles, .. } if tiles.len() > 1));
+                tile_keys(board.reach, width, numbers.clone().min().zip(numbers.max()), board.tiles.iter().flatten().any(Tile::wrong), beside)
+            }
+        };
+        // No key is a secret: where the keys have no room for the one that lists the tabs by memory, a line above
+        // them names it. Beside what is out of sight where that fits, else on the line under the tiles.
+        let unnamed = !keys.iter().any(|(key, _)| *key == "m") && !matches!(self.spot, Some(Spot::Fold(_)));
+        let fits = text.width() == 0 || text.width() + 11 <= width;
         // An empty line under the tiles, so what follows never reads as the caption of the last one. Where the top
         // line had no room to name the tab that holds the most, this line does, with the key that lists them all.
-        let key = match largest.filter(|_| spare && !named_largest) {
+        let key = match largest.filter(|_| !named_largest && (spare || (unnamed && !fits))) {
             Some(tile) => {
                 let size = gb(tile.mb);
                 let name = cut(tile.name.as_str(), width.saturating_sub(16 + size.len()));
@@ -1188,21 +1239,17 @@ impl Grid {
         };
         // Feedback takes this line before it takes the one that says what is out of sight.
         let free = spare && self.noted().is_some();
+        let names_m = key.width() > 0;
         out.push(if beside || free { self.status(width) } else { key });
         // The key in it reads as a key, like those on the last line.
         let further = match text.split_once(" w ") {
             Some((arrow, rest)) => Line::default().add(Tone::Dim, format!("{arrow} ")).bold(Tone::Plain, "w").add(Tone::Dim, format!(" {rest}")),
-            None => Line::default().add(Tone::Dim, text),
+            None => Line::default().add(Tone::Dim, text.clone()),
         };
-        // The keys name the numbers that can be read on screen now.
-        let numbers = (1..=NUMBERED).filter(|number| self.slots[number - 1].is_some_and(|id| in_sight.iter().any(|(one, _)| *one == id)));
-        let keys = match self.spot {
-            Some(Spot::Fold(_)) if width >= 56 => FOLD_KEYS.to_vec(),
-            Some(Spot::Fold(_)) => FOLD_KEYS[1..].to_vec(),
-            _ => {
-                let beside = plan.bands.iter().any(|band| matches!(band, Band::Tiles { tiles, .. } if tiles.len() > 1));
-                tile_keys(board.reach, width, numbers.clone().min().zip(numbers.max()), board.tiles.iter().flatten().any(Tile::wrong), beside)
-            }
+        let further = match (unnamed && !names_m && fits, text.width()) {
+            (true, 0) => Line::default().add(Tone::Plain, "  ").bold(Tone::Plain, "m").add(Tone::Dim, " memory"),
+            (true, _) => further.add(Tone::Dim, "   ").bold(Tone::Plain, "m").add(Tone::Dim, " memory"),
+            _ => further,
         };
         out.extend([if self.noted().is_some() && !beside && !free { self.status(width) } else { further }, hints(&keys, width)]);
         out
@@ -1249,15 +1296,28 @@ impl Grid {
         let room = height - 7;
         let here = order.iter().position(|tile| self.spot == Some(Spot::Tile(tile.id))).unwrap_or(0);
         self.first = self.first.min(here).max((here + 1).saturating_sub(room)).min(order.len().saturating_sub(room));
-        // A row in sight gets a number that is free, as a tile does. No number changes hands for it.
+        // A row in sight gets a number as a tile does: a free one, and only somebody who waits may be lent another
+        // tab's, which then asks first. The order of the list never changes a number.
         let in_sight: Vec<(Id, Turn)> = order.iter().skip(self.first).take(room).map(|tile| (tile.id, tile.turn())).collect();
         self.assign(board, &in_sight);
+        self.keep_question();
         let longest = order.iter().filter(|tile| tile.programs > 0).map(|tile| tile.mb).max().unwrap_or(0);
         let largest = most(board).map(|tile| tile.id);
         // The name gets a third of the line, the reason what is left. Below 56 columns there is no room for a bar.
         let bars = width >= 56;
-        let name_room = if bars { ((width - 4) / 3).clamp(16, 30) } else { width.saturating_sub(4 + 2 + 7 + 2 + 9 + 1).max(8) };
-        out.push(Line::default().bold(Tone::Plain, "  Most memory first"));
+        // The sizes take the room of the longest of them, and a narrow screen gives the name all the rest.
+        let sized = order.iter().filter(|tile| tile.programs > 0).map(|tile| gb(tile.mb).width()).max().unwrap_or(0);
+        let name_room = if bars { ((width - 4) / 3).clamp(16, 30) } else { width.saturating_sub(4 + 2 + sized + 2 + 9 + 1).max(8) };
+        // The one place that says what all tabs take of the processor, in the words of the rows below.
+        let measured = order.iter().any(|tile| tile.programs > 0);
+        let all = order.iter().map(|tile| tile.cpu).fold(0u32, u32::saturating_add);
+        let taken = match (measured, all) {
+            (false, _) => String::new(),
+            (true, 0..5) => "processor almost idle".to_owned(),
+            (true, _) => format!("processor {}", part(all, board.cores)),
+        };
+        let title = Line::default().bold(Tone::Plain, "  Most memory first");
+        out.push(if width >= 19 + 3 + taken.width() && !taken.is_empty() { title.add(Tone::Dim, format!("   {taken}")) } else { title });
         if self.first > 0 {
             out[2] = Line::default().add(Tone::Dim, format!("  ↑ {} more", self.first));
         }
@@ -1269,10 +1329,10 @@ impl Grid {
             let line = Line::default().add(tone, if picked { "▌ " } else { "  " }).bold(tone, number);
             let line = if picked { line.bold(Tone::Plain, name) } else { line.add(Tone::Plain, name) }.pad(4 + name_room + 2);
             let measured = tile.programs > 0;
-            let size = format!("{:>7}", if measured { gb(tile.mb) } else { String::new() });
+            let size = format!("{:>sized$}", if measured { gb(tile.mb) } else { String::new() });
             let line = if largest == Some(tile.id) { line.bold(Tone::Plain, size) } else { line.add(Tone::Plain, size) };
             let drawn = if measured && tile.mb > 0 { bar(tile.mb, longest, BAR as u64) } else { String::new() };
-            let line = if bars { line.add(Tone::Plain, "  ").add(tone, drawn).pad(4 + name_room + 2 + 7 + 2 + BAR) } else { line };
+            let line = if bars { line.add(Tone::Plain, "  ").add(tone, drawn).pad(4 + name_room + 2 + sized + 2 + BAR) } else { line };
             let room = width.saturating_sub(line.width() + 3);
             let (why, loud) = reason(tile, board.cores, room);
             let line = line.add(Tone::Plain, "  ");
@@ -1301,8 +1361,8 @@ impl Grid {
         let short = if board.reach { "go" } else { "show" };
         let keys = match (keys.iter().any(|(key, _)| *key == "m"), range) {
             (true, _) => keys,
-            (false, Some((low, high))) => vec![(self::range(low, high), short), ("↑↓", "pick"), ("m", "tiles"), ("q", "quit")],
-            (false, None) => vec![("↑↓", "pick"), ("g", short), ("m", "tiles"), ("q", "quit")],
+            (false, Some((low, high))) => vec![(self::range(low, high), short), ("↑↓ g", short), ("m", "tiles"), ("q", "quit")],
+            (false, None) => vec![("↑↓ g", short), ("m", "tiles"), ("q", "quit")],
         };
         out.extend([if self.noted().is_some() { self.status(width) } else { Line::default() }, more, hints(&keys, width)]);
         out
@@ -1386,11 +1446,9 @@ impl Grid {
         if one.programs == 0 {
             body.extend(rows("Memory", "Nothing is running in this tab".to_owned(), false));
         } else {
-            body.extend(rows("Memory", format!("{} in {}", size(one.mb), programs(one.programs)), false));
-            // Nothing measured is not the same as idle, so a tab without a figure says nothing.
-            if one.cpu > 0 {
-                body.extend(rows("Processor", processor(one.cpu, board.cores), false));
-            }
+            body.extend(rows("Memory", format!("{} in {}", gb(one.mb), programs(one.programs)), false));
+            // Programs that were counted were measured, so no use is "almost idle". With none, nothing is said.
+            body.extend(rows("Processor", processor(one.cpu, board.cores, inner - 11), false));
         }
         let room = height - out.len() - 2;
         self.scroll = self.scroll.min(body.len().saturating_sub(room));

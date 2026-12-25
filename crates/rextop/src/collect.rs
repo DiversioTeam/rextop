@@ -78,8 +78,9 @@ enum Missed {
 }
 
 /// How long Rex may take to say which app is here. After that the owner may have gone on by hand, and a tab
-/// that opens under their fingers takes what they type. A key waits half a second at most before this, so Rex is
-/// asked to move the app within a second of its key or not at all, and has one second to do it.
+/// that opens under their fingers takes what they type. A key is at most half a second old before this, counted
+/// from when it was typed, so Rex is asked to move the app within a second of its key or not at all, and has one
+/// second to do it.
 const PATIENCE: Duration = Duration::from_millis(500);
 
 /// Takes the owner to a tab, the way the key on screen said it would. "Go to tab" moves the app the keys promised,
