@@ -80,6 +80,13 @@ impl Rex<'_> {
         serde_json::from_slice(&self.run()?).ok()
     }
 
+    /// Asks Rex while a key waits for the answer. It comes at once or not at all: one slow answer must not hold
+    /// up the keys that were typed after it.
+    #[must_use]
+    pub fn ask_at_once(&self) -> Option<serde_json::Value> {
+        serde_json::from_slice(&self.run_within(&[], Some(("1s", AT_ONCE)))?).ok()
+    }
+
     /// Tells Rex. `None` when it isn't installed, doesn't answer or says no.
     #[must_use]
     pub fn run(&self) -> Option<Vec<u8>> {
@@ -99,6 +106,10 @@ impl Rex<'_> {
     }
 
     fn run_with(&self, server: &[&str]) -> Option<Vec<u8>> {
+        self.run_within(server, None)
+    }
+
+    fn run_within(&self, server: &[&str], limits: Option<(&str, Duration)>) -> Option<Vec<u8>> {
         let options = match self {
             // Closes however it ends, so nothing hidden stays behind.
             Self::Serve(session) => serde_json::json!({
@@ -115,7 +126,8 @@ impl Rex<'_> {
             _ => &[&options],
         };
         // Moving the owner's app must not happen late: they may be typing somewhere else by then.
-        let (limit, deadline) = if matches!(self, Self::ShowIn(..)) { ("1s", PROMPT) } else { ("5s", DEADLINE) };
+        let usual = if matches!(self, Self::ShowIn(..)) { ("1s", PROMPT) } else { ("5s", DEADLINE) };
+        let (limit, deadline) = limits.unwrap_or(usual);
         run("rex", &[server, &["--autostart=false", "--timeout", limit], self.words().as_slice(), options].concat(), deadline)
     }
 }
@@ -125,7 +137,8 @@ impl Rex<'_> {
 #[must_use]
 pub fn app_here() -> Option<String> {
     let block = std::env::var("REX_BLOCK").ok().filter(|block| !block.is_empty())?;
-    only_app(&Rex::ClientsOf(&block).ask()?)
+    // A key waits for this answer.
+    only_app(&Rex::ClientsOf(&block).ask_at_once()?)
 }
 
 /// What the keys on screen promised.
@@ -164,10 +177,37 @@ impl Promise {
         self.turn_to(kept);
     }
 
-    fn forget(&mut self) {
-        self.turn_to(None);
-        self.broken = true;
+    /// Takes back the promise with this number, and no other: a key from an older screen has no say about a
+    /// promise a newer screen made.
+    fn forget(&mut self, number: u64) {
+        if self.number == number {
+            self.turn_to(None);
+            self.broken = true;
+        }
     }
+
+    /// The app that is promised under this number, or why none is.
+    fn at(&self, number: u64) -> Result<String, Promised> {
+        match &self.app {
+            None => Err(Promised::Nothing),
+            Some(_) if self.number != number => Err(Promised::Newer),
+            Some(app) => Ok(app.clone()),
+        }
+    }
+}
+
+/// What became of a promise since the screen that made it was drawn.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Promised {
+    /// The app that was promised is still the one app here.
+    Same(String),
+    /// It is the promise that stands, and Rex did not say that its app is the one app here: another app, a second
+    /// one, or no answer in time.
+    NotHere,
+    /// No app is promised now.
+    Nothing,
+    /// Another promise stands now than the one the key's screen made.
+    Newer,
 }
 
 /// The number of the promise the keys may make now: "go to tab". `None` when no app can be promised.
@@ -176,10 +216,10 @@ pub fn reach() -> Option<u64> {
     promises().reach()
 }
 
-/// A key found the promise broken. The keys stop making it at once, without asking Rex again, and the next look
-/// promises nothing either: the keys are drawn again before any app is promised.
-pub fn forget() {
-    promises().forget();
+/// A key found the promise of its screen broken. The keys stop making it at once, without asking Rex again, and
+/// the next look promises nothing either: the keys are drawn again before any app is promised.
+pub fn forget(number: u64) {
+    promises().forget(number);
 }
 
 /// Looks which app is here and remembers it for the keys.
@@ -205,15 +245,14 @@ fn keep(promised: Option<String>, apps: Option<&[String]>) -> Option<String> {
     }
 }
 
-/// The app that was promised under this number, when it is still the one app here. `None` when the promise has
-/// changed since the screen with that number was drawn.
+/// What became of the promise with this number: whether its app is still the one app here.
 #[must_use]
-pub fn promised(number: u64) -> Option<Result<String, ()>> {
-    let promised = {
-        let promise = promises();
-        promise.app.clone().filter(|_| promise.number == number)?
+pub fn promised(number: u64) -> Promised {
+    let app = match promises().at(number) {
+        Ok(app) => app,
+        Err(other) => return other,
     };
-    Some(if app_here().as_ref() == Some(&promised) { Ok(promised) } else { Err(()) })
+    if app_here().as_ref() == Some(&app) { Promised::Same(app) } else { Promised::NotHere }
 }
 
 /// The ID of the app in this list of clients, when there is exactly one and it is connected.
@@ -313,6 +352,9 @@ fn command(program: &str, words: &[&str]) -> Command {
 const DEADLINE: Duration = Duration::from_secs(8);
 /// The same for moving the owner's app, which Rex is given one second for.
 const PROMPT: Duration = Duration::from_millis(1500);
+/// For an answer a key waits for. A little over the half second a key has patience for, so that a slow answer is
+/// told from none.
+const AT_ONCE: Duration = Duration::from_millis(750);
 
 fn run(program: &str, words: &[&str], deadline: Duration) -> Option<Vec<u8>> {
     let mut child = Listener { child: command(program, words).stdout(Stdio::piped()).spawn().ok()?, ask_first: false };
@@ -404,9 +446,15 @@ mod tests {
         // The same app at the next look: the same promise, so keys on screen stay good.
         promise.look(Some(std::slice::from_ref(&one)));
         assert_eq!(promise.reach(), Some(first));
+        // A key from an older screen has no say about this promise.
+        promise.forget(first + 7);
+        assert_eq!(promise.reach(), Some(first));
+        assert_eq!(promise.at(first + 7), Err(super::Promised::Newer));
+        assert_eq!(promise.at(first), Ok(one.clone()));
         // A key finds another app here. Nothing is promised from that moment on.
-        promise.forget();
+        promise.forget(first);
         assert_eq!(promise.reach(), None);
+        assert_eq!(promise.at(first), Err(super::Promised::Nothing));
         // The next look sees the other app. It is not promised yet: the screen still says what it said before.
         promise.look(Some(std::slice::from_ref(&two)));
         assert_eq!(promise.reach(), None, "a second key from the old screen must not move the new app");
