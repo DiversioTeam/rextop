@@ -213,16 +213,19 @@ fn watch() -> Result<(), Failure> {
     });
     let shown = latest.clone();
     // Whether the app the owner looks at can go to a tab. It can change: an app connects, a second one joins.
-    let mut reach: Option<(std::time::Instant, bool)> = None;
+    // Asked beside the screen, because Rex can be slow to answer and the screen must not wait for it.
+    let reach = Arc::new(std::sync::atomic::AtomicBool::new(rextop::command::promise()));
+    let asked = Arc::clone(&reach);
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(REACH_EVERY);
+            asked.store(rextop::command::promise(), Ordering::Relaxed);
+        }
+    });
     let board = move || {
         loop {
             if let Some(board) = shown.board() {
-                let known = reach.filter(|(at, _)| at.elapsed() < REACH_EVERY).map(|(_, yes)| yes);
-                let yes = known.unwrap_or_else(|| rextop::command::app_here().is_some());
-                if known.is_none() {
-                    reach = Some((std::time::Instant::now(), yes));
-                }
-                return board.reach(yes);
+                return board.reach(reach.load(Ordering::Relaxed));
             }
             std::thread::sleep(Duration::from_millis(10));
         }

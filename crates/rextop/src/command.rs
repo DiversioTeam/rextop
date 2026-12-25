@@ -126,6 +126,24 @@ pub fn app_here() -> Option<String> {
     only_app(&Rex::ClientsOf(&block).ask()?)
 }
 
+/// The app the keys on screen promised to move. A key moves only this app, and only while it is still the only one.
+static PROMISED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Looks which app is here, remembers it for the keys and says whether there is one.
+pub fn promise() -> bool {
+    let app = app_here();
+    let yes = app.is_some();
+    *PROMISED.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = app;
+    yes
+}
+
+/// The app that was promised, when it is still the one app here.
+#[must_use]
+pub fn promised() -> Option<Result<String, ()>> {
+    let promised = PROMISED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()?;
+    Some(if app_here().as_ref() == Some(&promised) { Ok(promised) } else { Err(()) })
+}
+
 /// The ID of the app in this list of clients, when there is exactly one and it is connected.
 #[must_use]
 pub fn only_app(clients: &serde_json::Value) -> Option<String> {
