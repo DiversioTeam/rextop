@@ -49,15 +49,20 @@ every other one doing? It has its own rules on top of the ones above.
 | A question that doesn't fit keeps both ends, and goes on to a second line where a tile has one to spare | `both_ends()`; test |
 | What an agent says shows right away, and the screen still costs under 1% of one core | The collector wakes on what Rex sends and reads the programs every 15 seconds; speed test with 400 tabs |
 | Nine tabs on screen carry a number, and that key goes to that tab. The keys name the numbers that are there, before anything else, and say how to reach the other tabs | Tests: every number at 12 sizes; the keys at 12 sizes |
-| A tab keeps its number wherever its tile moves. The number of a tab that left by itself rests for half a minute, and still reaches that tab while it is only out of sight | Tests: a tab that starts to ask, a tab that closes, a tab that drops out of sight |
-| A key never reaches another tab than the one that was read. A borrowed number, and `g` or `enter` after the cursor's tab closed, first say which tab they mean now. No time limit ends that question, and a key answers it only after it was on screen | Tests: a borrowed number, a tab that closes, an hour later, the same key twice at once |
+| A tab keeps its number for as long as it is open: wherever its tile moves, in sight or not, and whatever the owner scrolls to or presses. The number of a tab that closed rests for half a minute | Tests: a tab that starts to ask, a tab that closes, a tab out of sight ten minutes later, forty steps of scrolling at 12 sizes, one number pressed after another |
+| A key never reaches another tab than the one that was read. A borrowed number, and `g` or `enter` after the cursor's tab closed, first say which tab they mean now. No time limit ends that question, a key answers it only after it was on screen, nothing Rex says can cover it, and it is taken back when its key no longer means its tab | Tests: a borrowed number, a tab that closes, an hour later, the same key twice at once, an answer from Rex in between, the number changing hands |
+| `g` goes only to a tab the cursor was drawn on. Keys can arrive faster than the screen is drawn | Test: an arrow and `g` together, a `w` that finds nothing and `g` |
 | `w` picks the next tab on the wrong account, also out of sight or in a closed group, and never goes there. The line that counts what is out of sight names the key | Test: at 12 sizes |
-| Somebody who waits always has a number | Test: all nine taken, a quiet agent starts to ask |
+| Somebody on screen who waits has a number, unless nine others who wait hold them all | Test: all nine taken, a quiet agent starts to ask |
+| `w` says what to press next, and never says all is well where an account could not be read. Unknown is not zero | Test: the words after `w` |
 | A key that goes to a tab says "Going to" and the name before Rex answers. `enter` never goes to a tab: one too many would answer the agent | Tests: the note after a number; `enter` on a tab's page |
-| One tab at a time, the last key wins, and a key older than a second is dropped | Tests in `run.rs`: a slow answer and quick ones |
-| A key moves only the app the keys promised. Nothing else is moved in its place, and a viewer on another machine never moves an app here | `promised()` in `command.rs`; `go()` in `collect.rs` |
-| Feedback gives its line back after six seconds, so "more below" and a wrong account are never hidden for long | Test: the line before, with and after a note |
-| A screen that is cut off takes no key to a tab | Test: 38 by 10 |
+| One tab at a time. Of the keys that wait for Rex the last one decides, and a key older than a second is dropped | Tests in `run.rs`: a slow answer and quick ones |
+| A key does what the keys on screen said when it was pressed. "Go to tab" moves the app that was promised and nothing in its place, also when the promise changed meanwhile or Rex took over a second to say which app is here. No other machine can ask for it | `Ask::GoIn`; tests: `route()` in `collect.rs`, `keep()` in `command.rs`, what another machine can send |
+| Feedback gives its line back after six seconds, also when nothing else happens. Where a line is free it covers nothing | Tests: the line before, with and after a note; when the screen is due again |
+| A screen that is cut off takes no key to a tab, on the tiles or on a tab's page | Tests: 38 by 10 |
+| On a tile the model outlasts the name of the agent, and a request from this minute says "now" | Test |
+| A question that is cut gets its second line where that closes no group and moves no tab off the screen | Test: 100 by 30 and 80 by 24 |
+| Tabs without an agent never trade places over a few megabytes, also when the exact sizes are taken | Test: through what the loop calls |
 | Two tabs never trade places only because time passed | Test in `tabs.rs`: two agents twenty seconds apart |
 | The keys promise only what Rex can do from here: "go to tab" inside Rex, "show in Rex" from any other terminal | The app tells `look` whether it can; test at 12 sizes |
 | Text from agents and tab names can't draw or beep | `Title` and `Heard` clean and cut it; test |

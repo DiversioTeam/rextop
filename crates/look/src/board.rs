@@ -205,6 +205,12 @@ impl Board {
     /// Keeps the numbers of the last reading where they only trembled, so the screen is still until something happens.
     pub(crate) fn calm(&mut self, last: &Self) {
         self.memory.calm(last.memory);
+        self.still(last);
+    }
+
+    /// The same for the tabs alone. A tab's size is never further than a fifth from what is shown, so it has no
+    /// need to be exact now and then, and two tabs never trade places over a few megabytes.
+    pub(crate) fn still(&mut self, last: &Self) {
         for tile in self.tiles.iter_mut().flatten() {
             let Some(old) = last.tile(tile.id) else { continue };
             // A fifth more or less is the same amount to whoever looks at it.

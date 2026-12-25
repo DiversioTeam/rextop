@@ -131,10 +131,24 @@ static PROMISED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
 /// Looks which app is here, remembers it for the keys and says whether there is one.
 pub fn promise() -> bool {
-    let app = app_here();
-    let yes = app.is_some();
-    *PROMISED.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = app;
-    yes
+    let block = std::env::var("REX_BLOCK").ok().filter(|block| !block.is_empty());
+    let apps = block.and_then(|block| Rex::ClientsOf(&block).ask()).map(|clients| apps(&clients));
+    let mut promised = PROMISED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    *promised = keep(promised.take(), apps.as_deref());
+    promised.is_some()
+}
+
+/// The app the keys may promise after a look at the apps that show this tab. `None` for `apps` when Rex didn't
+/// answer.
+fn keep(promised: Option<String>, apps: Option<&[String]>) -> Option<String> {
+    match apps {
+        Some([app]) if !app.is_empty() => Some(app.clone()),
+        // No app shows this tab right now. The one that was promised may be in the tab a key took it to, and comes
+        // back. A key still moves it only when it is the one app here at that moment.
+        Some([]) => promised,
+        // Two apps, or no answer: there is no telling which one the owner looks at.
+        _ => None,
+    }
 }
 
 /// The app that was promised, when it is still the one app here.
@@ -147,10 +161,15 @@ pub fn promised() -> Option<Result<String, ()>> {
 /// The ID of the app in this list of clients, when there is exactly one and it is connected.
 #[must_use]
 pub fn only_app(clients: &serde_json::Value) -> Option<String> {
+    let [app] = apps(clients).try_into().ok()?;
+    (!app.is_empty()).then_some(app)
+}
+
+/// The connected apps in this list of clients. One without an ID counts too, as an empty name: it is still a
+/// second app.
+fn apps(clients: &serde_json::Value) -> Vec<String> {
     let app = |client: &&serde_json::Value| client["info"]["kind"] == "app" && client["connection_state"] == "connected";
-    let mut apps = clients["clients"].as_array().into_iter().flatten().filter(app);
-    let id = apps.next()?["client_id"].as_str()?.to_owned();
-    apps.next().is_none().then_some(id)
+    clients["clients"].as_array().into_iter().flatten().filter(app).map(|client| client["client_id"].as_str().unwrap_or_default().to_owned()).collect()
 }
 
 /// One word, so a name can't be taken for an option.
@@ -300,7 +319,20 @@ impl Drop for Listener {
 
 #[cfg(test)]
 mod tests {
-    use super::only_app;
+    use super::{keep, only_app};
+
+    #[test]
+    fn the_promise_outlasts_a_trip_to_another_tab_and_no_second_app() {
+        let (one, two) = ("client:1".to_owned(), "client:2".to_owned());
+        assert_eq!(keep(None, Some(std::slice::from_ref(&one))), Some(one.clone()));
+        // A key took the app to a tab in another session. It is still the app that was promised.
+        assert_eq!(keep(Some(one.clone()), Some(&[])), Some(one.clone()));
+        assert_eq!(keep(None, Some(&[])), None);
+        // A second app joined, or another app took its place, or Rex gave no answer.
+        assert_eq!(keep(Some(one.clone()), Some(&[one.clone(), two.clone()])), None);
+        assert_eq!(keep(Some(one.clone()), Some(std::slice::from_ref(&two))), Some(two));
+        assert_eq!(keep(Some(one), None), None);
+    }
     use serde_json::json;
 
     #[test]

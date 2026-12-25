@@ -164,7 +164,8 @@ fn tile(tile: &Tile, width: usize, tall: bool, picked: bool, number: Option<usiz
     let edge = || Line::default().add(tone, if picked { "█ " } else { "▌ " });
     let lead = tile.lead();
     let minutes = lead.and_then(|worker| worker.minutes);
-    let age = minutes.map_or_else(String::new, span);
+    // "0m" reads as a figure that is missing. A request from this minute is new, and says so.
+    let age = minutes.map_or_else(String::new, |minutes| if minutes == 0 { "now".to_owned() } else { span(minutes) });
     // A tile without a line for the other agents still says that there are some.
     let many = if tile.workers.len() > 1 && !tall { format!(" · {} agents", tile.workers.len()) } else { String::new() };
     let name = cut(tile.name.as_str(), inner - many.width() - if age.is_empty() { 0 } else { age.width() + 2 });
@@ -254,12 +255,13 @@ fn tile(tile: &Tile, width: usize, tall: bool, picked: bool, number: Option<usiz
     lines
 }
 
-/// The account, the agent and one more thing, as much as fits. The account and the name of the agent come before its
-/// model, and the model before how hard it thinks.
+/// The account, the agent and one more thing, as much as fits. The account comes first. Of the agent, the model
+/// outlasts the name: "opus-9" says which agent it is, and "Claude" doesn't say which model.
 fn who(worker: &Worker, label: &str, last: &str, effort: bool, width: usize) -> String {
+    let model = worker.model.as_ref().map_or_else(String::new, |model| model.as_str().to_owned());
     // A model left out for room leaves a mark, so it never reads as a model that isn't known.
     let short = if worker.model.is_some() { format!("{} …", worker.app.as_str()) } else { String::new() };
-    let forms = [agent(worker, effort), agent(worker, false), short, worker.app.as_str().to_owned()];
+    let forms = [agent(worker, effort), agent(worker, false), model, short, worker.app.as_str().to_owned()];
     let room = if label.is_empty() { width } else { width.saturating_sub(label.width() + 3) };
     let form = forms.into_iter().find(|form| !form.is_empty() && form.width() <= room).unwrap_or_default();
     fit(&[label.to_owned(), form, last.to_owned()], width)
@@ -349,6 +351,8 @@ struct Plan<'a> {
     /// How wide a tile is in the groups with news, and in those without.
     tile: [usize; 2],
     tall: bool,
+    /// Only the tabs that wait for the owner have the fourth line, for a question that is cut without it.
+    asking: bool,
 }
 
 impl Plan<'_> {
@@ -380,6 +384,7 @@ impl Plan<'_> {
             Band::Heading { .. } => 1,
             Band::Tiles { turn: Turn::Quiet | Turn::Other, .. } => 2,
             Band::Tiles { .. } if self.tall => 4,
+            Band::Tiles { turn: Turn::NeedsYou, .. } if self.asking => 4,
             Band::Tiles { .. } => 3,
         }
     }
@@ -420,25 +425,30 @@ pub struct Grid {
     note: Option<(Fact, Instant)>,
     /// The size it was last drawn at. The keys move over what is on screen.
     size: (usize, usize),
-    /// Which tab each number means. A tab keeps its number for as long as it is on screen, wherever its tile moves.
+    /// Which tab each number means. A tab gets one when it is first in sight and keeps it for as long as it is open,
+    /// in sight or not: scrolling, folding and news change no number.
     slots: [Option<Id>; NUMBERED],
-    /// For each number, when its tab last left the screen by itself.
+    /// For each number, when it last changed hands: its tab closed, or it was lent to somebody who waits.
     freed: [Option<Instant>; NUMBERED],
-    /// For each number that rests, the tab that had it. Whoever read it a moment ago still gets there.
-    last: [Option<Id>; NUMBERED],
-    /// The tabs and their groups, and the size, as last drawn: to tell the owner's own scrolling from news.
-    seen: (Vec<(Id, Turn)>, (usize, usize)),
-    /// The tabs in sight as last drawn, in the order they are read.
-    sight: Vec<Id>,
-    /// A key was pressed since the last drawing.
-    own: bool,
     /// The cursor is on another tab than the one last chosen, because that one closed.
     fell: bool,
-    /// A key that was answered with the name of the tab it means now, and whether that answer has been on screen.
-    /// The same key again goes there.
-    named: Option<(Key, Id, bool)>,
+    /// A key that was answered with the name of the tab it means now. The same key again goes there.
+    question: Option<Question>,
+    /// Where the cursor was when the tiles were last drawn. `g` goes only to a tab that was seen under the cursor.
+    painted: Option<Spot>,
     /// The terminal is smaller than the smallest screen, so part of it is cut off.
     cramped: bool,
+}
+
+/// What a key was asked back, until the same key answers it.
+#[derive(Clone, Debug)]
+struct Question {
+    key: Key,
+    /// The tab the words name. An answer counts for this tab only.
+    id: Id,
+    text: Fact,
+    /// The words have been on screen. Before that, a second press is no answer: it may be the same press twice.
+    shown: bool,
 }
 
 impl Default for Grid {
@@ -453,12 +463,9 @@ impl Default for Grid {
             size: (80, 24),
             slots: [None; NUMBERED],
             freed: [None; NUMBERED],
-            last: [None; NUMBERED],
-            seen: (vec![], (0, 0)),
-            sight: vec![],
-            own: false,
             fell: false,
-            named: None,
+            question: None,
+            painted: None,
             cramped: false,
         }
     }
@@ -480,7 +487,7 @@ impl Grid {
         // What agents say needs room. Where three roomy tiles fit side by side, the groups with news get those.
         let roomy = (inner + GUTTER) / (ROOMY + GUTTER);
         let news = if roomy >= 3 { roomy.min(6) } else { packed.min(3) };
-        let build = |open: [bool; 2], tall: bool, columns: usize| {
+        let build = |open: [bool; 2], (tall, asking): (bool, bool), columns: usize| {
             let mut bands = vec![];
             for turn in Turn::ALL {
                 let tiles: Vec<&Tile> = board.of(turn).collect();
@@ -494,7 +501,7 @@ impl Grid {
                     bands.extend(tiles.chunks(across).map(|row| Band::Tiles { turn, tiles: row.to_vec() }));
                 }
             }
-            Plan { bands, tile: [wide(news), wide(columns)], tall }
+            Plan { bands, tile: [wide(news), wide(columns)], tall, asking }
         };
         let fits = |plan: &Plan| plan.bands.is_empty() || plan.lines(0, plan.bands.len() - 1) <= room;
         // With nothing else to show, the agents that rest are what the owner came for.
@@ -507,18 +514,29 @@ impl Grid {
         };
         let wish = |open: [bool; 2]| [0, 1].map(|at| held == Some(at) || self.folds[at].unwrap_or(open[at]));
         // A tile has a line for where the agent works and what it uses, while everything with news still fits.
-        let tall = fits(&build([false, false], true, packed));
-        // One lattice for the whole screen while that fits. Only when rows run out are the groups without news packed.
-        let even = build(wish([true, true]), tall, news);
-        if fits(&even) {
-            return even;
+        let tall = fits(&build([false, false], (true, false), packed));
+        let choose = |asking: bool| {
+            // One lattice for the whole screen while that fits. Only when rows run out are the groups without news packed.
+            let even = build(wish([true, true]), (tall, asking), news);
+            if fits(&even) {
+                return (0, even);
+            }
+            let all = build(wish([true, true]), (tall, asking), packed);
+            if fits(&all) {
+                return (1, all);
+            }
+            let some = build(wish([true, false]), (tall, asking), packed);
+            if fits(&some) || nothing_new { (2, some) } else { (3, build(wish([false, false]), (tall, asking), packed)) }
+        };
+        let (level, plain) = choose(false);
+        // A question that is cut gets its second line where that costs nothing: no group closes for it, and no tab
+        // leaves the screen.
+        let cut = |tile: &Tile| tile.lead().is_some_and(|worker| worker.says.as_str().width() + 3 > wide(news));
+        if tall || !board.of(Turn::NeedsYou).any(cut) {
+            return plain;
         }
-        let all = build(wish([true, true]), tall, packed);
-        if fits(&all) {
-            return all;
-        }
-        let some = build(wish([true, false]), tall, packed);
-        if fits(&some) || nothing_new { some } else { build(wish([false, false]), tall, packed) }
+        let (same, whole) = choose(true);
+        if same == level && fits(&whole) { whole } else { plain }
     }
 
     /// Keeps the cursor on its tab, or on the first one before any key.
@@ -574,65 +592,69 @@ impl Grid {
         self.note = Some((note, Instant::now()));
     }
 
-    /// The feedback to show now. A question that waits for its key stays.
+    /// Asks a key back which tab it means. The words stay until a key answers them, whatever else is said meanwhile.
+    fn ask(&mut self, key: Key, tile: &Tile, text: Fact) {
+        self.question = Some(Question { key, id: tile.id, text, shown: false });
+    }
+
+    /// The feedback to show now. A question comes before anything Rex has to say: it is what must be read.
     fn noted(&self) -> Option<&Fact> {
-        self.note.as_ref().filter(|(_, since)| self.named.is_some() || since.elapsed() < NOTE).map(|(note, _)| note)
+        let note = self.note.as_ref().filter(|(_, since)| since.elapsed() < NOTE).map(|(note, _)| note);
+        self.question.as_ref().map(|question| &question.text).or(note)
     }
 
-    /// Asks Rex for a tab, and says so at once: a second press would land in that tab.
-    fn go(&mut self, tile: &Tile) -> Option<Ask> {
+    /// How long until the feedback on screen has had its time. The screen is drawn again then, so the line it
+    /// covers comes back with nothing else happening.
+    pub(crate) fn due(&self) -> Option<Duration> {
+        let (_, since) = self.note.as_ref().filter(|_| self.question.is_none())?;
+        Some(NOTE.saturating_sub(since.elapsed()))
+    }
+
+    /// Asks Rex for a tab, and says so at once: a second press would land in that tab. Inside Rex it asks for the app
+    /// the keys promised. From any other terminal it asks Rex to show the tab.
+    fn go(&mut self, tile: &Tile, reach: bool) -> Option<Ask> {
         (self.spot, self.fell) = (Some(Spot::Tile(tile.id)), false);
+        // They named this tab themselves, so the next g is about it too.
+        self.painted = self.spot;
         self.say(crate::words!(Fact, "Going to {}", self.named(tile, 9)));
-        Some(Ask::ShowTab(tile.id))
+        Some(if reach { Ask::GoIn(tile.id) } else { Ask::ShowTab(tile.id) })
     }
 
-    /// Gives every tab on screen its number. A tab keeps the one it has. A number whose tab left by itself is kept
-    /// away from other tabs for a while, because somebody may have read it a moment ago.
-    fn assign(&mut self, visible: &[(Id, Turn)], order: Vec<(Id, Turn)>, size: (usize, usize)) {
-        // Scrolling and folding are the owner's own doing, and they look at the screen again anyway. News is not.
-        let own = self.own && self.seen == (order.clone(), size);
+    /// Gives the tabs in sight a number, if one is free. A tab keeps its number until it closes. The number of a tab
+    /// that closed is kept away from other tabs for a while, because somebody may have read it a moment ago.
+    fn assign(&mut self, board: &Board, visible: &[(Id, Turn)]) {
         let now = Instant::now();
-        // What they scrolled to themselves is numbered afresh, in the order it is read.
-        let in_sight: Vec<Id> = visible.iter().map(|(id, _)| *id).collect();
-        if own && in_sight != self.sight {
-            self.slots = [None; NUMBERED];
-        }
-        self.sight = in_sight;
         for at in 0..NUMBERED {
-            if let Some(id) = self.slots[at].filter(|id| !visible.iter().any(|(one, _)| one == id)) {
-                (self.slots[at], self.freed[at], self.last[at]) = (None, (!own).then_some(now), (!own).then_some(id));
-            }
-        }
-        // A tab that comes back in sight while its number still rests has it again.
-        for (id, _) in visible {
-            if let Some(at) = (0..NUMBERED).find(|at| self.slots[*at].is_none() && self.last[*at] == Some(*id)) {
-                (self.slots[at], self.freed[at], self.last[at]) = (Some(*id), None, None);
+            if self.slots[at].is_some_and(|id| board.tile(id).is_none()) {
+                (self.slots[at], self.freed[at]) = (None, Some(now));
             }
         }
         // Whoever waits for the owner gets a number first.
-        let waits = |turn: &Turn| *turn == Turn::NeedsYou;
-        let first = visible.iter().filter(|(_, turn)| waits(turn));
-        for (id, turn) in first.chain(visible.iter().filter(|(_, turn)| !waits(turn))) {
+        let waits = |turn: Turn| turn == Turn::NeedsYou;
+        let first = visible.iter().filter(|(_, turn)| waits(*turn));
+        for (id, turn) in first.chain(visible.iter().filter(|(_, turn)| !waits(*turn))) {
             if self.slots.contains(&Some(*id)) {
                 continue;
             }
             let rested = |at: &usize| self.freed[*at].is_none_or(|since| since.elapsed() >= QUIET);
             let free = (0..NUMBERED).find(|at| self.slots[*at].is_none() && rested(at));
-            // For somebody who waits, a number that meant another tab a moment ago is better than none, and so is
-            // the number of the last tab that doesn't wait. Such a number asks before it goes.
+            // For somebody who waits, a number that meant another tab a moment ago is better than none. So is the
+            // number of a tab that doesn't wait: one out of sight before one in sight, the last one first. Such a
+            // number asks before it goes.
             let lent = || {
                 let empty = (0..NUMBERED).find(|at| self.slots[*at].is_none());
-                let last =
-                    visible.iter().rev().filter(|(_, turn)| !waits(turn)).find_map(|(other, _)| self.slots.iter().position(|slot| *slot == Some(*other)));
-                empty.or(last)
+                let holder = |at: &usize| self.slots[*at].and_then(|other| board.tile(other)).filter(|tile| !waits(tile.turn())).map(|tile| tile.id);
+                let in_sight = |other: Id| visible.iter().any(|(one, _)| *one == other);
+                let hidden = (0..NUMBERED).rev().find(|at| holder(at).is_some_and(|other| !in_sight(other)));
+                let last = visible.iter().rev().find_map(|(other, _)| (0..NUMBERED).find(|at| holder(at) == Some(*other)));
+                empty.or(hidden).or(last)
             };
-            let Some(at) = free.or_else(|| waits(turn).then(lent).flatten()) else { continue };
+            let Some(at) = free.or_else(|| waits(*turn).then(lent).flatten()) else { continue };
             if !rested(&at) || self.slots[at].is_some() {
                 self.freed[at] = Some(now);
             }
-            (self.slots[at], self.last[at]) = (Some(*id), None);
+            self.slots[at] = Some(*id);
         }
-        self.seen = (order, size);
     }
 
     fn step(&mut self, rows: &[Vec<Spot>], key: Key) {
@@ -655,9 +677,15 @@ impl Grid {
     /// Handles a key.
     pub fn press(&mut self, key: Key, board: &Board) -> Option<Ask> {
         self.note = None;
-        let named = self.named.take();
+        // A question is answered by the same key, about the same tab, after it was on screen. Anything else takes it back.
+        let asked = self.question.take();
+        let answers = |key: Key, tile: &Tile| asked.as_ref().is_some_and(|question| question.shown && question.key == key && question.id == tile.id);
         if key == Key::Char('q') {
             return Some(Ask::Quit);
+        }
+        // Below the smallest size the screen is cut off. A key must not act on what nobody can read.
+        if self.cramped && matches!(key, Key::Char('g' | '1'..='9')) {
+            return None;
         }
         if let Page::Open(id) = self.page {
             // A key meant for a tab that just closed must not reach the one that takes its place.
@@ -669,9 +697,13 @@ impl Grid {
                 // Back on the tiles afterwards, with the cursor on that tab: the next look is for the next tab.
                 Key::Char('g') => {
                     self.back(id, one.turn());
-                    return self.go(one);
+                    return self.go(one, board.reach);
                 }
-                Key::Esc => self.back(id, one.turn()),
+                Key::Esc => {
+                    self.back(id, one.turn());
+                    // They were reading this tab's page, so they know where the cursor lands.
+                    self.painted = self.spot;
+                }
                 Key::Up => self.scroll = self.scroll.saturating_sub(1),
                 Key::Down => self.scroll += 1,
                 Key::PageUp => self.scroll = self.scroll.saturating_sub(10),
@@ -683,28 +715,29 @@ impl Grid {
         let (width, height) = self.size;
         let plan = self.plan(board, width, height - 6);
         let rows = self.sync(&plan);
-        self.own = true;
-        // Below the smallest size the tiles and these words are cut off. A key must not act on what nobody can read.
-        let goes = matches!(key, Key::Char('g' | '1'..='9'));
-        if goes && self.cramped {
-            return None;
-        }
-        // A key that moves the cursor is a new choice, made with the cursor where it is now.
-        if matches!(key, Key::Up | Key::Down | Key::Left | Key::Right | Key::PageUp | Key::PageDown) {
+        // Whether the cursor was drawn where it is now. Keys can arrive faster than the screen is drawn.
+        let seen = self.spot == self.painted;
+        // A key that moves the cursor is a new choice, when it starts from a place the cursor was seen on.
+        if seen && matches!(key, Key::Up | Key::Down | Key::Left | Key::Right | Key::PageUp | Key::PageDown) {
             self.fell = false;
         }
-        // The cursor's tab closed, and this key was meant for it. It first says which tab is under the cursor now.
-        if let (true, true, Some(tile)) = (self.fell, matches!(key, Key::Char('g') | Key::Enter), self.picked(board)) {
-            if named != Some((key, tile.id, true)) {
+        // The cursor's tab closed, or the cursor moved and was not drawn yet. Then g was meant for another tab than the
+        // one under the cursor, and first says which one that is now. So does enter after a tab closed.
+        let unsure = match key {
+            Key::Char('g') => self.fell || !seen,
+            Key::Enter => self.fell,
+            _ => false,
+        };
+        if let (true, Some(tile)) = (unsure, self.picked(board)) {
+            if !answers(key, tile) {
                 let press = if key == Key::Enter { "enter" } else { "g" };
-                self.named = Some((key, tile.id, false));
                 // On a narrow screen what to press comes before why.
-                let note = if self.size.0 >= 60 {
+                let text = if self.fell && self.size.0 >= 60 {
                     crate::words!(Fact, "That tab closed. Now on {}. Press {} again", self.named(tile, 40), press)
                 } else {
                     crate::words!(Fact, "Now on {}. Press {} again", self.named(tile, 21 + press.len()), press)
                 };
-                self.say(note);
+                self.ask(key, tile, text);
                 return None;
             }
             self.fell = false;
@@ -725,7 +758,7 @@ impl Grid {
                 None => {}
             },
             Key::Char('g') => match self.picked(board) {
-                Some(tile) => return self.go(tile),
+                Some(tile) => return self.go(tile, board.reach),
                 None => self.say(crate::words!(Fact, "Pick a tab first")),
             },
             // Picks the next tab on the wrong account, wherever it is. It never goes there: that is for g.
@@ -737,30 +770,38 @@ impl Grid {
                     Some(tile) => {
                         self.back(tile.id, tile.turn());
                         self.fell = false;
+                        self.say(crate::words!(Fact, "g goes to {}", self.named(tile, 10)));
                     }
-                    None => self.say(crate::words!(Fact, "No tab is on the wrong account")),
+                    None => {
+                        // A g typed together with this w was meant for a tab that isn't there.
+                        self.painted = None;
+                        // An account that could not be read is not an account that is right.
+                        let known = |worker: &Worker| worker.account.as_ref().is_some_and(|account| account.checked);
+                        self.say(if tiles.iter().flat_map(|tile| &tile.workers).all(known) {
+                            crate::words!(Fact, "No tab is on the wrong account")
+                        } else {
+                            crate::words!(Fact, "No wrong account found. Not every account is known")
+                        });
+                    }
                 }
             }
             Key::Char(number @ '1'..='9') => {
                 let at = number as usize - '1' as usize;
-                // The number as it was drawn. A tab that closed since then has none.
-                // A tab that dropped out of sight by itself a moment ago is still the tab that was read.
-                let resting = self.freed[at].is_some_and(|since| since.elapsed() < QUIET);
-                let out_of_sight = self.last[at].filter(|_| resting && self.slots[at].is_none()).and_then(|id| board.tile(id));
-                if let Some(tile) = out_of_sight {
-                    self.back(tile.id, tile.turn());
-                    return self.go(tile);
-                }
+                // The number as it was last drawn on that tab. A tab that closed since then has none.
                 match self.slots[at].and_then(|id| board.tile(id)) {
-                    None => self.say(crate::words!(Fact, "No tab has that number. Use arrows")),
+                    None => self.say(crate::words!(Fact, "No {} here. Arrows pick, g goes", number)),
                     // The number meant another tab a moment ago. The first press only shows which tab has it now.
-                    Some(tile) if self.freed[at].is_some_and(|since| since.elapsed() < QUIET) && named != Some((key, tile.id, true)) => {
-                        (self.spot, self.fell, self.named) = (Some(Spot::Tile(tile.id)), false, Some((key, tile.id, false)));
-                        self.say(crate::words!(Fact, "{} is now {}. Press {} again", number, self.named(tile, 24), number));
+                    Some(tile) if self.freed[at].is_some_and(|since| since.elapsed() < QUIET) && !answers(key, tile) => {
+                        self.back(tile.id, tile.turn());
+                        self.fell = false;
+                        let text = crate::words!(Fact, "{} is now {}. Press {} again", number, self.named(tile, 24), number);
+                        self.ask(key, tile, text);
                     }
                     Some(tile) => {
                         self.freed[at] = None;
-                        return self.go(tile);
+                        // The tab may be out of sight or in a closed group. It is still the tab that was read.
+                        self.back(tile.id, tile.turn());
+                        return self.go(tile, board.reach);
                     }
                 }
             }
@@ -849,9 +890,17 @@ impl Grid {
                 *astray += tiles.iter().filter(|tile| tile.wrong()).count();
             }
         };
-        let order = board.tiles.iter().flatten().map(|tile| (tile.id, tile.turn())).collect();
-        self.assign(&plan.visible(self.top, room), order, (width, height));
+        let in_sight = plan.visible(self.top, room);
+        self.assign(board, &in_sight);
         let slots = self.slots;
+        // A question is about one key and one tab. When that key no longer means that tab, the words would lie.
+        let holds = |question: &Question| match question.key {
+            Key::Char(number @ '1'..='9') => slots[number as usize - '1' as usize] == Some(question.id),
+            _ => self.spot == Some(Spot::Tile(question.id)),
+        };
+        if self.question.as_ref().is_some_and(|question| !holds(question)) {
+            self.question = None;
+        }
         let number = |id: Id| slots.iter().position(|slot| *slot == Some(id)).map(|at| at + 1);
         let (mut hidden, mut full, mut astray) = ([0; 5], false, 0);
         // What was scrolled away upwards. Somebody waiting there must not be forgotten.
@@ -879,8 +928,18 @@ impl Grid {
                 }
                 Band::Tiles { tiles, turn } => {
                     shown[*turn as usize] += tiles.len();
-                    let drawn: Vec<Vec<Line>> =
-                        tiles.iter().map(|one| tile(one, plan.width(*turn), plan.tall, self.spot == Some(Spot::Tile(one.id)), number(one.id))).collect();
+                    let drawn: Vec<Vec<Line>> = tiles
+                        .iter()
+                        .map(|one| {
+                            tile(
+                                one,
+                                plan.width(*turn),
+                                plan.tall || (plan.asking && *turn == Turn::NeedsYou),
+                                self.spot == Some(Spot::Tile(one.id)),
+                                number(one.id),
+                            )
+                        })
+                        .collect();
                     for row in 0..plan.height(band) {
                         let mut line = Line::default().add(Tone::Plain, "  ");
                         for (n, one) in drawn.iter().enumerate() {
@@ -905,23 +964,26 @@ impl Grid {
             // On the empty line under the machine. Those who wait are amber here too.
             out[2] = if above[0] > 0 { Line::default().bold(Tone::Unsure, up) } else { Line::default().add(Tone::Dim, up) };
         }
+        // Feedback gets the empty line under the tiles when the row above it is empty too. Then it covers nothing.
+        let spare = body.last().is_some_and(|line| line.width() == 0);
         out.extend(body);
         let text = further("↓", hidden, astray, width);
-        // An empty line under the tiles, so this never reads as the caption of the last one.
-        out.push(Line::default());
+        let beside = spare && !text.is_empty() && self.noted().is_some();
+        // An empty line under the tiles, so what follows never reads as the caption of the last one.
+        out.push(if beside { self.status(width) } else { Line::default() });
         // The key in it reads as a key, like those on the last line.
         let further = match text.split_once(" w ") {
             Some((arrow, rest)) => Line::default().add(Tone::Dim, format!("{arrow} ")).bold(Tone::Plain, "w").add(Tone::Dim, format!(" {rest}")),
             None => Line::default().add(Tone::Dim, text),
         };
-        let numbers = (1..=NUMBERED).filter(|number| self.slots[number - 1].is_some());
+        // The keys name the numbers that can be read on screen now.
+        let numbers = (1..=NUMBERED).filter(|number| self.slots[number - 1].is_some_and(|id| in_sight.iter().any(|(one, _)| *one == id)));
         let keys = match self.spot {
             Some(Spot::Fold(_)) if width >= 56 => FOLD_KEYS.to_vec(),
             Some(Spot::Fold(_)) => FOLD_KEYS[1..].to_vec(),
             _ => tile_keys(board.reach, width, numbers.clone().min().zip(numbers.max()), board.tiles.iter().flatten().any(Tile::wrong)),
         };
-        self.own = false;
-        out.extend([if self.noted().is_some() { self.status(width) } else { further }, hints(&keys, width)]);
+        out.extend([if self.noted().is_some() && !beside { self.status(width) } else { further }, hints(&keys, width)]);
         out
     }
 
@@ -1017,13 +1079,18 @@ impl Grid {
         out.push(if self.noted().is_some() { self.status(width) } else { more });
         // A phone's keyboard often has no esc.
         let back = if width < 60 { "esc/backspace" } else { "esc" };
-        out.push(hints(&[(back, "back"), ("g", goes(board.reach))], width));
+        // What finishes the job comes first.
+        out.push(hints(&[("g", goes(board.reach)), (back, "back")], width));
         out
     }
 
     /// Draws the tabs. Fits any size from 38 by 20.
     pub fn draw(&mut self, board: &Board, width: usize, height: usize) -> Picture {
         self.cramped = width < SMALLEST.0 || height < SMALLEST.1;
+        // Feedback that has had its time is gone for good, so nothing waits for it any longer.
+        if self.note.as_ref().is_some_and(|(_, since)| since.elapsed() >= NOTE) {
+            self.note = None;
+        }
         let (width, height) = (width.max(SMALLEST.0), height.max(SMALLEST.1));
         self.size = (width, height);
         if let Page::Open(id) = self.page {
@@ -1034,10 +1101,12 @@ impl Grid {
             }
         }
         let picture = Picture(self.tiles(board, width, height));
-        // What a key was answered with has been on screen from here on, so the same key again is an answer to it.
-        if let Some((.., shown)) = &mut self.named {
-            *shown = true;
+        // The question has been on screen from here on, so the same key again is an answer to it. And the cursor
+        // has been seen where it is.
+        if let Some(question) = &mut self.question {
+            question.shown = true;
         }
+        self.painted = self.spot;
         picture
     }
 }

@@ -252,6 +252,10 @@ fn tabs_without_an_agent_do_not_trade_places_over_a_few_megabytes() {
     let mut next = shells(495, 500);
     next.calm(&last);
     assert_eq!(names(&next), ["Logs", "Scratch"]);
+    // Every half minute the screen takes the numbers as they are. The tabs keep their order then too.
+    let mut exact = shells(495, 500);
+    <Board as crate::run::Shown>::exact(&mut exact, &last);
+    assert_eq!(names(&exact), ["Logs", "Scratch"]);
     // A real change does move them.
     let mut grown = shells(495, 900);
     grown.calm(&last);
@@ -1002,7 +1006,7 @@ fn the_cursor_is_never_off_the_screen() {
     for board in boards().into_iter().filter(|board| board.tiles.as_ref().is_some_and(|tiles| !tiles.is_empty())) {
         every_grid(&board, |picture, width, height, step| {
             // A tab's own page has no cursor.
-            let page = picture.text().lines().last().is_some_and(|keys| keys.contains(" back "));
+            let page = picture.text().lines().last().is_some_and(|keys| keys.contains(" back"));
             assert!(page || cursor_shown(picture), "{width}x{height} {step}\n{}", picture.text());
         });
     }
@@ -1126,7 +1130,7 @@ fn a_number_goes_to_the_tab_that_shows_it() {
         // A number nobody sees does nothing, and says so.
         if seen.len() < 9 {
             assert_eq!(view.press(Key::Char('9'), &board), None);
-            assert!(view.draw(&board, width, height).text().contains("No tab has that number"));
+            assert!(view.draw(&board, width, height).text().contains("No 9 here"));
         }
     }
 }
@@ -1147,9 +1151,174 @@ fn changed(from: &Board, name: &str, doing: Option<crate::board::Doing>) -> Boar
 /// The tab a key goes to, by name.
 fn goes_to(view: &mut Grid, key: Key, board: &Board) -> Option<String> {
     match view.press(key, board) {
-        Some(crate::Ask::ShowTab(id)) => board.name_of(id).map(str::to_owned),
+        Some(crate::Ask::ShowTab(id) | crate::Ask::GoIn(id)) => board.name_of(id).map(str::to_owned),
         _ => None,
     }
+}
+
+#[test]
+fn a_number_pressed_changes_no_other_number() {
+    let before = board();
+    let (mut view, _) = tabs_at(&before, 80, 24, &[]);
+    let asks = changed(&before, "Api rate limits", Some(crate::board::Doing::Asks));
+    view.draw(&asks, 80, 24);
+    let now = changed(&asks, "Search reindex", Some(crate::board::Doing::Working));
+    let seen = view.draw(&now, 80, 24);
+    assert_eq!(number_of(&seen, "Invoice export"), Some('5'));
+    // 3 is out of sight and the screen scrolls to it. 5 was read before that, and still means the same tab.
+    assert_eq!(goes_to(&mut view, Key::Char('3'), &now).as_deref(), Some("Search reindex"));
+    view.draw(&now, 80, 24);
+    assert_eq!(goes_to(&mut view, Key::Char('5'), &now).as_deref(), Some("Invoice export"));
+}
+
+/// A screen where all nine numbers are taken and "Release notes" has just borrowed one, and that number's key.
+fn borrowed() -> (Grid, Board, Key) {
+    let before = board();
+    let (mut view, _) = tabs_at(&before, 100, 34, &[]);
+    let now = changed(&before, "Release notes", Some(crate::board::Doing::Asks));
+    let lent = number_of(&view.draw(&now, 100, 34), "Release notes").expect("a number");
+    (view, now, Key::Char(lent))
+}
+
+#[test]
+fn an_answer_from_rex_never_hides_a_question() {
+    let (mut view, now, key) = borrowed();
+    assert_eq!(view.press(key, &now), None);
+    // Rex answers an earlier key just then. The question is what must be read, so it is what is on screen.
+    view.say(crate::words!(Fact, "You went to Billing webhooks"));
+    let told = view.draw(&now, 100, 34).text();
+    assert!(told.contains("is now Release notes") && !told.contains("You went to"), "{told}");
+    assert_eq!(goes_to(&mut view, key, &now).as_deref(), Some("Release notes"));
+}
+
+#[test]
+fn a_question_is_taken_back_when_its_number_changes_hands() {
+    let (mut view, now, key) = borrowed();
+    assert_eq!(view.press(key, &now), None);
+    assert!(view.draw(&now, 100, 34).text().contains("is now Release notes"));
+    // That tab closes. The question about it must not stay on screen, and must not be answered by a later press.
+    let gone = changed(&now, "Release notes", None);
+    let after = view.draw(&gone, 100, 34).text();
+    assert!(!after.contains("is now Release notes"), "{after}");
+    assert_eq!(view.press(key, &gone), None);
+}
+
+#[test]
+fn g_goes_only_to_a_tab_that_was_drawn_under_the_cursor() {
+    let board = board();
+    // An arrow and g arrive together, as over a slow line. The cursor was never seen on that tab.
+    let (mut view, _) = tabs_at(&board, 80, 24, &[]);
+    view.press(Key::Right, &board);
+    assert_eq!(view.press(Key::Char('g'), &board), None);
+    let told = view.draw(&board, 80, 24).text();
+    assert!(told.contains("Now on Billing webhooks. Press g again"), "{told}");
+    assert_eq!(goes_to(&mut view, Key::Char('g'), &board).as_deref(), Some("Billing webhooks"));
+    // Once the cursor was drawn there, g goes at once.
+    let (mut view, _) = tabs_at(&board, 80, 24, &[Key::Right]);
+    assert_eq!(goes_to(&mut view, Key::Char('g'), &board).as_deref(), Some("Billing webhooks"));
+    // The cursor's tab closes, and an arrow and g arrive before the next drawing. The arrow moved from a place
+    // nobody saw the cursor on, so it doesn't make g safe.
+    let closed = changed(&board, "Login page copy", None);
+    let (mut view, _) = tabs_at(&board, 80, 24, &[]);
+    view.press(Key::Right, &closed);
+    assert_eq!(view.press(Key::Char('g'), &closed), None);
+    // w finds no tab, and a g typed with it goes nowhere either.
+    let fine = Board { tiles: board.tiles.as_ref().map(|tiles| tiles.iter().filter(|tile| !tile.wrong()).cloned().collect()), ..board.clone() };
+    let (mut view, _) = tabs_at(&fine, 80, 24, &[]);
+    view.press(Key::Char('w'), &fine);
+    assert_eq!(view.press(Key::Char('g'), &fine), None);
+    // A number is a choice of its own, so g right after it means the same tab.
+    let (mut view, _) = tabs_at(&board, 80, 24, &[]);
+    assert_eq!(goes_to(&mut view, Key::Char('2'), &board).as_deref(), Some("Billing webhooks"));
+    assert_eq!(goes_to(&mut view, Key::Char('g'), &board).as_deref(), Some("Billing webhooks"));
+}
+
+#[test]
+fn inside_rex_the_key_asks_for_the_app_that_was_promised() {
+    let outside = board();
+    let inside = board().reach(true);
+    let (mut view, _) = tabs_at(&outside, 80, 24, &[]);
+    assert!(matches!(view.press(Key::Char('2'), &outside), Some(crate::Ask::ShowTab(_))));
+    let (mut view, _) = tabs_at(&inside, 80, 24, &[]);
+    assert!(matches!(view.press(Key::Char('2'), &inside), Some(crate::Ask::GoIn(_))));
+    let (mut view, _) = tabs_at(&inside, 80, 24, &[Key::Enter]);
+    assert!(matches!(view.press(Key::Char('g'), &inside), Some(crate::Ask::GoIn(_))));
+}
+
+#[test]
+fn the_words_after_a_key_say_what_to_do_next() {
+    let board = board();
+    // w picks, and says how to go on.
+    let (mut view, _) = tabs_at(&board, 38, 20, &[]);
+    view.press(Key::Char('w'), &board);
+    assert!(view.draw(&board, 38, 20).text().contains("g goes to Flaky test hunt"));
+    // A number nobody has names the keys that work.
+    view.press(Key::Char('9'), &board);
+    assert!(view.draw(&board, 38, 20).text().contains("No 9 here. Arrows pick, g goes"));
+    // Where an account could not be read, w does not say that all is well.
+    let mut unsure = Board { tiles: board.tiles.as_ref().map(|tiles| tiles.iter().filter(|tile| !tile.wrong()).cloned().collect()), ..board.clone() };
+    let (mut view, _) = tabs_at(&unsure, 80, 24, &[Key::Char('w')]);
+    assert!(view.draw(&unsure, 80, 24).text().contains("No wrong account found. Not every account is known"));
+    for tile in unsure.tiles.iter_mut().flatten() {
+        tile.workers.retain(|worker| worker.account.as_ref().is_some_and(|account| account.checked));
+    }
+    let (mut view, _) = tabs_at(&unsure, 80, 24, &[Key::Char('w')]);
+    assert!(view.draw(&unsure, 80, 24).text().contains("No tab is on the wrong account"));
+    // A tab's page puts the key that finishes the job first.
+    let (_, page) = tabs_at(&board, 80, 24, &[Key::Enter]);
+    assert!(page.text().lines().last().is_some_and(|keys| keys.trim_start().starts_with("g show in Rex   esc back")), "{}", page.text());
+}
+
+#[test]
+fn a_tile_keeps_the_model_before_the_name_of_the_agent() {
+    let board = board();
+    // Where both don't fit, "opus-9" says more than "Claude …".
+    let wide = tabs_at(&board, 100, 34, &[]).1.text();
+    assert!(wide.contains("Company · opus-9") && !wide.contains("Claude …"), "{wide}");
+    let small = tabs_at(&board, 38, 20, &[]).1.text();
+    assert!(small.contains("Company · sonnet-9"), "{small}");
+    // A request that came in this minute says so in a word.
+    let asks = changed(&board, "Api rate limits", Some(crate::board::Doing::Asks));
+    let text = tabs_at(&asks, 100, 34, &[]).1.text();
+    let line = text.lines().find(|line| line.contains("Api rate limits")).expect("it");
+    assert!(line.contains("now") && !line.contains("0m"), "{line}");
+}
+
+#[test]
+fn a_question_gets_its_second_line_where_that_costs_nothing() {
+    let board = board();
+    let asks = changed(&board, "Api rate limits", Some(crate::board::Doing::Asks));
+    // Four wait, in two rows. There is room for the whole of what each one asks.
+    let text = tabs_at(&asks, 100, 30, &[]).1.text();
+    let whole = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(whole.contains("Allow: run the migration on") && text.contains("staging") && !text.contains("run the…"), "{text}");
+    assert!(text.contains("Working") && text.contains("Flaky test hunt"), "nothing with news left the screen for it\n{text}");
+    // Where it would push others off the screen, it stays one line.
+    let tight = tabs_at(&board, 80, 24, &[]).1.text();
+    assert!(tight.contains("Allow: run the migrati… on staging") && tight.contains("Flaky test hunt"), "{tight}");
+}
+
+#[test]
+fn a_tabs_page_on_a_cut_off_screen_takes_no_key_to_the_tab() {
+    let board = board();
+    let (mut view, _) = tabs_at(&board, 80, 24, &[Key::Enter]);
+    view.draw(&board, 38, 10);
+    assert_eq!(view.press(Key::Char('g'), &board), None);
+    view.draw(&board, 80, 24);
+    assert!(view.press(Key::Char('g'), &board).is_some());
+}
+
+#[test]
+fn feedback_asks_to_be_drawn_again_when_its_time_is_up() {
+    let board = board();
+    let (mut view, _) = tabs_at(&board, 44, 40, &[Key::Char('9')]);
+    // The screen is told when to look again, so the line comes back with nothing else happening.
+    let due = view.due().expect("a note is showing");
+    assert!(due <= std::time::Duration::from_secs(6));
+    view.later(std::time::Duration::from_secs(7));
+    assert_eq!(view.due(), Some(std::time::Duration::ZERO));
+    assert!(view.draw(&board, 44, 40).text().contains("↓ 5 quiet, 4 other"));
+    assert_eq!(view.due(), None);
 }
 
 #[test]
@@ -1201,7 +1370,7 @@ fn a_number_whose_tab_closed_is_not_given_to_another_tab_for_a_while() {
     // "Docs cleanup" closes. Nobody else gets its 4, and the key says so.
     assert!(numbers(&view.draw(&closed, 80, 24)).iter().all(|(number, _)| *number != '4'));
     assert_eq!(view.press(Key::Char('4'), &closed), None);
-    assert!(view.draw(&closed, 80, 24).text().contains("No tab has that number"));
+    assert!(view.draw(&closed, 80, 24).text().contains("No 4 here"));
     // A tab that comes on screen now gets a number nobody has read.
     let mut soon = view.clone();
     assert_eq!(number_of(&soon.draw(&asks, 80, 24), "Schema review"), Some('8'));
@@ -1211,7 +1380,7 @@ fn a_number_whose_tab_closed_is_not_given_to_another_tab_for_a_while() {
 }
 
 #[test]
-fn a_number_still_reaches_its_tab_just_after_the_tab_left_the_screen() {
+fn a_number_reaches_its_tab_also_when_the_tab_is_out_of_sight() {
     let before = board();
     let (mut view, picture) = tabs_at(&before, 80, 24, &[]);
     assert_eq!(number_of(&picture, "Search reindex"), Some('3'));
@@ -1221,32 +1390,52 @@ fn a_number_still_reaches_its_tab_just_after_the_tab_left_the_screen() {
     let now = changed(&asks, "Search reindex", Some(crate::board::Doing::Working));
     let after = view.draw(&now, 80, 24);
     assert!(!after.text().contains("Search reindex") && numbers(&after).iter().all(|(number, _)| *number != '3'), "{}", after.text());
-    // Whoever read "3 Search reindex" a moment ago still gets there, and nobody else got the 3.
-    let mut soon = view.clone();
-    assert_eq!(goes_to(&mut soon, Key::Char('3'), &now).as_deref(), Some("Search reindex"));
-    // The cursor is on that tab afterwards, in sight, and it has its number back.
-    assert_eq!(number_of(&soon.draw(&now, 80, 24), "Search reindex"), Some('3'));
-    assert_eq!(goes_to(&mut soon, Key::Char('g'), &now).as_deref(), Some("Search reindex"));
-    // Half a minute later nobody remembers that number.
-    view.later(std::time::Duration::from_secs(31));
+    // Whoever read "3 Search reindex" still gets there, however long ago, and nobody else got the 3.
+    view.later(std::time::Duration::from_secs(600));
     view.draw(&now, 80, 24);
-    assert_eq!(view.press(Key::Char('3'), &now), None);
-    assert!(view.draw(&now, 80, 24).text().contains("No tab has that number"));
-    // Scrolled away by the owner themselves, a number is free at once: they look at the screen as they scroll.
-    // What they scrolled to is numbered in the order it is read.
-    let (mut scrolled, _) = tabs_at(&before, 80, 24, &[Key::PageDown, Key::PageDown]);
-    let lower = scrolled.draw(&before, 80, 24);
-    let order: String = numbers(&lower).iter().map(|(number, _)| *number).collect();
-    assert!(order.len() > 1 && "123456789".starts_with(&order), "{order}\n{}", lower.text());
-    // Only moving the cursor changes no number.
-    let (mut moved, _) = tabs_at(&before, 80, 24, &[]);
-    let asks = changed(&before, "Api rate limits", Some(crate::board::Doing::Asks));
-    moved.draw(&asks, 80, 24);
-    moved.press(Key::Right, &asks);
-    assert_eq!(number_of(&moved.draw(&asks, 80, 24), "Api rate limits"), Some('7'));
-    for (number, rest) in numbers(&lower) {
-        let name: String = rest.chars().take_while(|c| *c != '…').take(6).collect();
-        assert!(goes_to(&mut scrolled, Key::Char(number), &before).is_some_and(|to| to.starts_with(name.trim_end())), "{number} {rest}");
+    assert_eq!(goes_to(&mut view, Key::Char('3'), &now).as_deref(), Some("Search reindex"));
+    // The cursor is on that tab afterwards, in sight, with its number.
+    assert_eq!(number_of(&view.draw(&now, 80, 24), "Search reindex"), Some('3'));
+    assert_eq!(goes_to(&mut view, Key::Char('g'), &now).as_deref(), Some("Search reindex"));
+}
+
+#[test]
+fn scrolling_changes_no_number() {
+    let board = board();
+    for (width, height) in SIZES {
+        let (mut view, first) = tabs_at(&board, width, height, &[]);
+        // Every number that was ever on screen, and the tab it stood on.
+        let mut seen: Vec<(char, String)> = vec![];
+        let mut note = |picture: &Picture, step: &str| {
+            for (number, rest) in numbers(picture) {
+                let name: String = rest.chars().take_while(|c| *c != '…').take(8).collect();
+                let name = name.trim_end().to_owned();
+                match seen.iter().find(|(other, _)| *other == number) {
+                    Some((_, was)) => assert!(
+                        was.starts_with(&name) || name.starts_with(was.as_str()),
+                        "{width}x{height} {step}: {number} was {was}, now {name}\n{}",
+                        picture.text()
+                    ),
+                    None => seen.push((number, name)),
+                }
+            }
+        };
+        note(&first, "start");
+        // Down through everything, open the groups on the way, and back up again.
+        for step in 0..40 {
+            let key = if step < 24 { Key::Down } else { Key::Up };
+            view.press(key, &board);
+            if step % 6 == 5 {
+                view.press(Key::Char('w'), &board);
+            }
+            let picture = view.draw(&board, width, height);
+            note(&picture, &format!("step {step}"));
+        }
+        // And a tab never shows two numbers.
+        let mut names: Vec<&String> = seen.iter().map(|(_, name)| name).collect();
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), seen.len(), "{width}x{height}: {seen:?}");
     }
 }
 
@@ -1272,7 +1461,7 @@ fn one_key_picks_the_tab_on_the_wrong_account() {
     assert!(!view_keys(&fine, 100, 34).contains("wrong account"));
     let (mut view, _) = tabs_at(&fine, 80, 24, &[]);
     assert_eq!(view.press(Key::Char('w'), &fine), None);
-    assert!(view.draw(&fine, 80, 24).text().contains("No tab is on the wrong account"));
+    assert!(view.draw(&fine, 80, 24).text().contains("No wrong account found"));
 }
 
 #[test]
@@ -1292,7 +1481,7 @@ fn somebody_who_waits_gets_a_number_and_a_lent_number_asks_first() {
         // A second press before that was on screen is not an answer to it: key repeat, or keys that arrive together.
         assert_eq!(view.press(key, &now), None);
         let told = view.draw(&now, width, height).text();
-        let line = told.lines().rev().nth(1).expect("the note");
+        let line = told.lines().find(|line| line.contains("is now")).expect("the note");
         let whole = format!("{lent} is now Release notes. Press {lent} again");
         assert!(line.trim() == whole || (width < 40 && line.contains("is now Release") && line.ends_with(&format!("Press {lent} again"))), "{told}");
         assert!(line.chars().count() <= width, "{line}");
@@ -1347,10 +1536,11 @@ fn a_key_for_a_tab_that_closed_goes_nowhere() {
     let (mut view, _) = tabs_at(&before, 80, 24, &[Key::Right, Key::Enter]);
     assert!(view.draw(&now, 80, 24).text().contains("That tab is gone"));
     assert_eq!(view.press(Key::Char('g'), &now), None);
-    // Moving the cursor is a choice, so g goes where it was moved to.
+    // Moving the cursor is a choice, so g goes where it was moved to, once the cursor was seen there.
     let (mut view, _) = tabs_at(&before, 80, 24, &[Key::Right]);
     view.draw(&now, 80, 24);
     view.press(Key::Right, &now);
+    view.draw(&now, 80, 24);
     assert_eq!(goes_to(&mut view, Key::Char('g'), &now).as_deref(), Some("Search reindex"));
 }
 
@@ -1364,12 +1554,12 @@ fn the_small_screen_keeps_the_end_of_every_question() {
         view.draw(&now, 38, 20);
         assert_eq!(view.press(key, &now), None);
         let told = view.draw(&now, 38, 20).text();
-        let line = told.lines().rev().nth(1).expect("the note");
+        let line = told.lines().find(|line| line.contains("Now on")).expect("the note");
         assert!(line.contains("Now on Billing") && line.ends_with(again) && line.chars().count() <= 38, "{told}");
     }
     // A number nobody sees says how to reach the other tabs.
     let (mut view, _) = tabs_at(&before, 38, 20, &[Key::Char('9')]);
-    assert!(view.draw(&before, 38, 20).text().contains("No tab has that number. Use arrows"));
+    assert!(view.draw(&before, 38, 20).text().contains("No 9 here. Arrows pick, g goes"));
     // A phone's keyboard often has no esc, so the way back names the key it has.
     let (_, page) = tabs_at(&before, 38, 20, &[Key::Enter]);
     assert!(page.text().lines().last().is_some_and(|keys| keys.contains("esc/backspace back")), "{}", page.text());
@@ -1435,13 +1625,20 @@ fn a_screen_that_is_cut_off_takes_no_key_to_a_tab() {
 #[test]
 fn feedback_gives_the_line_back_to_what_it_covered() {
     let board = board();
+    // With an empty row under the tiles, feedback has a line of its own and covers nothing.
     let (mut view, before) = tabs_at(&board, 38, 20, &[]);
     assert!(before.text().contains("↓ w 1 on the wrong account, 13 more"));
     view.press(Key::Char('9'), &board);
     let told = view.draw(&board, 38, 20).text();
-    assert!(told.contains("No tab has that number") && !told.contains("on the wrong account"), "{told}");
+    assert!(told.contains("No 9 here") && told.contains("↓ w 1 on the wrong account, 13 more"), "{told}");
+    // Without one, it covers the line that counts what is out of sight, and gives it back after six seconds.
+    let (mut view, before) = tabs_at(&board, 44, 40, &[]);
+    assert!(before.text().contains("↓ 5 quiet, 4 other"), "{}", before.text());
+    view.press(Key::Char('9'), &board);
+    let told = view.draw(&board, 44, 40).text();
+    assert!(told.contains("No 9 here") && !told.contains("↓ 5 quiet"), "{told}");
     view.later(std::time::Duration::from_secs(7));
-    assert!(view.draw(&board, 38, 20).text().contains("↓ w 1 on the wrong account, 13 more"));
+    assert!(view.draw(&board, 44, 40).text().contains("↓ 5 quiet, 4 other"));
 }
 
 fn view_keys(board: &Board, width: usize, height: usize) -> String {

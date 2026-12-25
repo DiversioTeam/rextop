@@ -214,14 +214,18 @@ fn watch() -> Result<(), Failure> {
     let shown = latest.clone();
     // Whether the app the owner looks at can go to a tab. It can change: an app connects, a second one joins.
     // Asked beside the screen, because Rex can be slow to answer and the screen must not wait for it.
-    let reach = Arc::new(std::sync::atomic::AtomicBool::new(rextop::command::promise()));
+    let reach = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let asked = Arc::clone(&reach);
+    let (known, first) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         loop {
-            std::thread::sleep(REACH_EVERY);
             asked.store(rextop::command::promise(), Ordering::Relaxed);
+            known.send(()).unwrap_or_default();
+            std::thread::sleep(REACH_EVERY);
         }
     });
+    // Rex usually answers at once, and then the first screen already has the right keys. A slow Rex is not waited for.
+    first.recv_timeout(Duration::from_millis(300)).unwrap_or_default();
     let board = move || {
         loop {
             if let Some(board) = shown.board() {
@@ -267,7 +271,7 @@ fn run(words: &[String]) -> Result<(), Failure> {
             let answer = move |ask: Ask, _: Name| {
                 let board = sample::board_after(began.elapsed().as_secs());
                 let note = match ask {
-                    Ask::ShowTab(id) => match board.name_of(id) {
+                    Ask::ShowTab(id) | Ask::GoIn(id) => match board.name_of(id) {
                         // The name first: it is what must be left when a narrow screen cuts the line.
                         Some(name) => words!(Fact, "Rex would go to {}", name),
                         None => words!(Fact, "That tab is gone"),

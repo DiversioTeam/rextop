@@ -117,8 +117,9 @@ nothing closed that can't be resumed.
 - **One key takes you there.** Nine tabs carry a number: press it and the Rex app goes to that
   tab. **`g`** does the same for the tab under the cursor, **`enter`** opens everything about
   it. From a terminal outside Rex, the keys say "show in Rex" instead.
-- **Never the wrong tab.** A tab keeps its number while its tile moves. A key that could mean
-  another tab than the one you read first says which tab it means now.
+- **Never the wrong tab.** A tab keeps its number for as long as it is open, wherever its tile
+  moves and whatever you scroll to. A key that could mean another tab than the one you read
+  first says which tab it means now.
 
 It fits the screen it gets, from a wide monitor down to 38 columns, the width of a phone. What
 is above or below the screen is said in words, so nobody who waits is missed:

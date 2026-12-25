@@ -96,21 +96,28 @@ rextop can't tell which one is yours.
 
 A key never reaches another tab than the one you read:
 
-- A tab keeps its number for as long as it is on screen, wherever its tile moves. When a tab
-  starts to ask and jumps to the top, every number still means the tab it meant.
-- What you scroll to yourself is numbered afresh, from 1, in the order it is read.
-- The number of a tab that closed or left the screen by itself is not given to another tab for
-  half a minute. In that time it still goes to its tab if the tab is only out of sight, and says
-  "No tab has that number" if the tab closed.
-- A tab that starts to wait for you always gets a number. When all nine are taken it borrows
-  one, and that number first says which tab it means now ("9 is now Release notes. Press 9
-  again"). The same number again goes there. There is no time limit: read it as long as you like.
-- When the cursor's own tab closes, the first `g` or `enter` only names the tab the cursor is on
-  now. Moving the cursor is a new choice.
-- One tab at a time: of the keys pressed while Rex is busy, the last one decides where you end
-  up, and a key Rex could not get to within a second is dropped and said so.
-- Inside Rex a key moves only the one app the keys promised. If that app is gone or a second one
-  connected, nothing moves and the screen says so.
+- A tab gets a number when it first comes on screen and keeps it for as long as it is open,
+  wherever its tile moves and whatever you scroll to. When a tab starts to ask and jumps to the
+  top, every number still means the tab it meant.
+- A number also reaches its tab when the tab is out of sight or in a closed group. The screen
+  goes there with it.
+- The number of a tab that closed says "No 4 here. Arrows pick, g goes". For half a minute it is
+  given to no tab that doesn't wait for you.
+- A tab on screen that waits for you has a number. When all nine are taken it borrows one from a
+  tab that doesn't wait, and for half a minute that number first says which tab it means now
+  ("9 is now Release notes. Press 9 again"). The same number again goes there. Once asked, the
+  question has no time limit: read it as long as you like. It is taken back when the number
+  changes hands again. Only when nine waiting tabs hold all the numbers does a tenth have none.
+- `g` goes only to a tab the cursor was drawn on. When the cursor's own tab closes, or keys
+  arrive faster than the screen is drawn, the first `g` only names the tab the cursor is on now
+  ("Now on Docs cleanup. Press g again").
+- One tab at a time. Keys pressed while Rex is busy with one are not all carried out: the last
+  of them decides, and a key Rex could not get to within a second is dropped and said so.
+- Inside Rex a key moves only the one app the keys promised. If that app is gone, a second one
+  connected, or Rex needs more than a second to say which app is here, nothing moves and the
+  screen says so. No other machine can ask for an app to move here.
+- What the screen says after a key stays for six seconds, on a line of its own where one is
+  free.
 - On a terminal smaller than 38 by 20 the screen is cut off, so these keys do nothing.
 
 ### `rextop brief [--machine NAME]`

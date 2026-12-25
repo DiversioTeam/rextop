@@ -71,6 +71,10 @@ pub enum Ask {
     GoToTab(Id),
     /// Show this Rex tab, by the ID of its tile.
     ShowTab(Id),
+    /// Take the Rex app the owner looks at to this tab. Only ever asked on the machine the key was pressed on:
+    /// no other machine can send it.
+    #[serde(skip)]
+    GoIn(Id),
     /// Show the next machine.
     NextMachine,
     /// Show the one before.
@@ -171,7 +175,7 @@ impl Ask {
     /// What comes next is about another machine.
     /// Whether it takes the owner to a tab.
     pub(crate) const fn goes(&self) -> bool {
-        matches!(self, Self::ShowTab(_) | Self::GoToTab(_))
+        matches!(self, Self::ShowTab(_) | Self::GoIn(_))
     }
 
     pub(crate) const fn switches(&self) -> bool {

@@ -70,6 +70,13 @@ pub(crate) trait Shown: PartialEq + Send + 'static {
     fn memories(&mut self) -> Vec<&mut Memory>;
     /// Keeps the numbers of the last one where they only trembled.
     fn calm(&mut self, last: &Self);
+    /// Now and then the numbers are taken as they are, so none stays behind for good. What must hold still even
+    /// then is kept here.
+    fn exact(&mut self, _last: &Self) {}
+    /// How long until the screen must be drawn again with nothing new, because words on it have had their time.
+    fn due(_view: &Self::View) -> Option<Duration> {
+        None
+    }
     fn draw(&self, view: &mut Self::View, width: usize, height: usize) -> Picture;
     fn press(&self, view: &mut Self::View, key: Key) -> Option<Ask>;
     fn say(view: &mut Self::View, note: Fact);
@@ -143,6 +150,14 @@ impl Shown for Board {
 
     fn say(view: &mut Grid, note: Fact) {
         view.say(note);
+    }
+
+    fn exact(&mut self, last: &Self) {
+        self.still(last);
+    }
+
+    fn due(view: &Grid) -> Option<Duration> {
+        view.due()
     }
 
     // The cursor is on a tab, and a tab moves only when its agent has news.
@@ -289,9 +304,14 @@ where
             draws += 1;
             dirty = false;
         }
-        let first = match news.recv_timeout(TICK) {
+        // Feedback leaves on time, also when nothing else happens.
+        let due = S::due(view);
+        let first = match news.recv_timeout(due.map_or(TICK, |due| due.min(TICK))) {
             Ok(first) => Some(first),
-            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Timeout) => {
+                dirty |= due.is_some();
+                None
+            }
             Err(RecvTimeoutError::Disconnected) => return Ok(draws),
         };
         // Before any key, so nobody acts on facts from before a nap.
@@ -327,7 +347,11 @@ where
                     let Some(mut new) = newest.lock().unwrap_or_else(PoisonError::into_inner).take() else { continue };
                     match &facts {
                         Some(facts) if exact.elapsed() < CALM => new.calm(facts),
-                        _ => exact = Instant::now(),
+                        Some(facts) => {
+                            new.exact(facts);
+                            exact = Instant::now();
+                        }
+                        None => exact = Instant::now(),
                     }
                     received = Received::now(&mut *new);
                     if facts.as_ref() != Some(&new) {
