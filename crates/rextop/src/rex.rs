@@ -54,13 +54,21 @@ fn is_whole(id: &Value) -> bool {
     id.as_str().unwrap_or_default().is_empty()
 }
 
+/// One thing an agent said, about a terminal.
+#[derive(Clone, Debug, PartialEq)]
+enum Said {
+    /// What the agent itself is doing now, or `None` when it left.
+    Agent(Option<Agent>),
+    /// The state of one of its helpers, or `None` when that one left.
+    Part(String, Option<String>),
+}
+
 /// What the listeners heard.
 #[derive(Debug, Default)]
 struct Heard {
-    /// By terminal. `None` when the agent left.
-    agents: BTreeMap<String, Option<Agent>>,
-    /// What changed for the helpers of an agent, in order: terminal, helper, and its state or `None` when it left.
-    parts: Vec<(String, String, Option<String>)>,
+    /// In the order it was said, with the terminal. An agent that leaves and one that starts in the same terminal are
+    /// two agents, and a helper belongs to the one that was there when it spoke.
+    said: Vec<(String, Said)>,
     /// Terminals that can be resumed in another way now.
     resume: BTreeSet<String>,
     /// Rex stopped talking.
@@ -76,14 +84,39 @@ impl Heard {
         }
         let (block, body) = (text(&event["payload"], "block_id"), &event["payload"]["payload"]);
         match event["payload"]["name"].as_str() {
-            Some("program_status_changed") if is_whole(&body["id"]) => _ = self.agents.insert(block, Some(agent(&body["record"]))),
-            Some("program_status_changed") => self.parts.push((block, text(body, "id"), Some(text(&body["record"], "state")))),
-            Some("program_status_removed") if list(body, "ids").any(is_whole) => _ = self.agents.insert(block, None),
-            Some("program_status_removed") => self.parts.extend(list(body, "ids").filter_map(Value::as_str).map(|id| (block.clone(), id.to_owned(), None))),
+            Some("program_status_changed") if is_whole(&body["id"]) => self.say(block, Said::Agent(Some(agent(&body["record"])))),
+            Some("program_status_changed") => self.say(block, Said::Part(text(body, "id"), Some(text(&body["record"], "state")))),
+            Some("program_status_removed") if list(body, "ids").any(is_whole) => self.say(block, Said::Agent(None)),
+            Some("program_status_removed") => {
+                for id in list(body, "ids").filter_map(Value::as_str) {
+                    self.say(block.clone(), Said::Part(id.to_owned(), None));
+                }
+            }
             Some("program_resume_changed") => _ = self.resume.insert(block),
             _ => {}
         }
     }
+}
+
+impl Heard {
+    /// A working agent says something new every few seconds. Only its last word counts, so the list stays short
+    /// however long nobody reads it.
+    fn say(&mut self, block: String, said: Said) {
+        if let (Said::Agent(Some(new)), Some((last, Said::Agent(Some(before))))) = (&said, self.said.last_mut())
+            && *last == block
+            && same(before, new)
+        {
+            *before = new.clone();
+            return;
+        }
+        self.said.push((block, said));
+    }
+}
+
+/// The same agent as before, still running. The same kind of agent started again is another one: it has other
+/// helpers, and another conversation to resume.
+fn same(before: &Agent, new: &Agent) -> bool {
+    before.app == new.app && (before.pid == new.pid || before.pid == 0 || new.pid == 0)
 }
 
 /// The programs that listen for us, by session. Gone for good once rextop quits.
@@ -152,33 +185,33 @@ fn learn(tab: &mut Tab, block: &str, nameless: bool) {
     }
 }
 
-/// Puts what was heard into the tabs. Returns the tabs with another agent than before, which resume differently.
-fn apply(tabs: &mut BTreeMap<String, Tab>, agents: BTreeMap<String, Option<Agent>>) -> Vec<String> {
-    let mut changed = vec![];
-    for (block, new) in agents {
+/// Puts what was heard into the tabs, in the order it was said. Returns the tabs with another agent than before, which
+/// resume differently. A helper of an agent that is gone is gone too.
+fn apply(tabs: &mut BTreeMap<String, Tab>, said: Vec<(String, Said)>) -> Vec<String> {
+    let mut changed = BTreeSet::new();
+    for (block, said) in said {
         let Some(tab) = tabs.get_mut(&block) else { continue };
-        let before = tab.agent.take();
-        tab.agent = match (before, new) {
-            (_, None) => None,
-            (Some(before), Some(new)) if before.app == new.app => Some(Agent { resume: before.resume, folder: before.folder, parts: before.parts, ..new }),
-            (_, Some(new)) => {
-                changed.push(block);
-                Some(new)
+        match said {
+            Said::Agent(None) => tab.agent = None,
+            Said::Agent(Some(new)) => {
+                tab.agent = Some(match tab.agent.take() {
+                    Some(before) if same(&before, &new) => Agent { resume: before.resume, folder: before.folder, parts: before.parts, ..new },
+                    _ => {
+                        changed.insert(block);
+                        new
+                    }
+                });
             }
-        };
-    }
-    changed
-}
-
-/// Puts what was heard about helpers into their agents. A helper of an agent that is gone is gone too.
-fn apply_parts(tabs: &mut BTreeMap<String, Tab>, parts: Vec<(String, String, Option<String>)>) {
-    for (block, id, state) in parts {
-        let Some(agent) = tabs.get_mut(&block).and_then(|tab| tab.agent.as_mut()) else { continue };
-        match state {
-            Some(state) => _ = agent.parts.insert(id, state),
-            None => _ = agent.parts.remove(&id),
+            Said::Part(id, state) => {
+                let Some(agent) = &mut tab.agent else { continue };
+                match state {
+                    Some(state) => _ = agent.parts.insert(id, state),
+                    None => _ = agent.parts.remove(&id),
+                }
+            }
         }
     }
+    changed.into_iter().collect()
 }
 
 impl Tabs {
@@ -280,12 +313,11 @@ impl Tabs {
             }
             self.failed_at = None;
         }
-        let (agents, parts, resumes) = {
+        let (said, resumes) = {
             let mut heard = lock(&self.heard);
-            (std::mem::take(&mut heard.agents), std::mem::take(&mut heard.parts), std::mem::take(&mut heard.resume))
+            (std::mem::take(&mut heard.said), std::mem::take(&mut heard.resume))
         };
-        let changed = apply(&mut self.tabs, agents);
-        apply_parts(&mut self.tabs, parts);
+        let changed = apply(&mut self.tabs, said);
         for block in changed.into_iter().chain(resumes) {
             if let Some(tab) = self.tabs.get_mut(&block) {
                 resume(tab, &block);
@@ -318,19 +350,33 @@ mod tests {
         heard.line("not json");
         heard.line(&line("bell", "{}"));
         let working = Agent { app: "codex".into(), state: "working".into(), since: 60, ..Agent::default() };
-        assert_eq!(heard.agents.get("b"), Some(&Some(working)), "a part doesn't speak for the whole");
+        let part = |state: Option<&str>| ("b".to_owned(), Said::Part("part".to_owned(), state.map(str::to_owned)));
+        assert_eq!(heard.said, [("b".to_owned(), Said::Agent(Some(working))), part(Some("done"))], "a part doesn't speak for the whole");
         heard.line(&line("program_status_removed", r#"{"ids":["part"]}"#));
-        assert!(heard.agents["b"].is_some());
-        assert_eq!(heard.parts, [("b".to_owned(), "part".to_owned(), Some("done".to_owned())), ("b".to_owned(), "part".to_owned(), None)]);
+        assert_eq!(heard.said.last(), Some(&part(None)));
         heard.line(&line("program_status_removed", r#"{"ids":[""]}"#));
-        assert_eq!(heard.agents["b"], None);
+        assert_eq!(heard.said.last(), Some(&("b".to_owned(), Said::Agent(None))));
         heard.line(&line("program_resume_changed", "{}"));
         assert!(heard.resume.contains("b"));
+        // An agent that says the same kind of thing again and again fills nothing up.
+        let before = heard.said.len();
+        for _ in 0..1000 {
+            heard.line(&changed("", "working"));
+        }
+        assert_eq!(heard.said.len(), before + 1);
+    }
+
+    fn said(block: &str, app: &str, pid: u32) -> (String, Said) {
+        (block.to_owned(), Said::Agent(Some(Agent { app: app.into(), state: "done".into(), pid, ..Agent::default() })))
+    }
+
+    fn left(block: &str) -> (String, Said) {
+        (block.to_owned(), Said::Agent(None))
     }
 
     #[test]
     fn another_agent_never_gets_the_old_way_to_resume() {
-        let agent = |app: &str, resume: &str| Agent { app: app.into(), resume: vec![resume.into()], ..Agent::default() };
+        let agent = |app: &str, resume: &str| Agent { app: app.into(), resume: vec![resume.into()], pid: 1, ..Agent::default() };
         let tab = |agent| Tab { agent, ..Tab::default() };
         let mut tabs = BTreeMap::from([
             ("same".to_owned(), tab(Some(agent("claude", "old")))),
@@ -338,18 +384,36 @@ mod tests {
             ("new".to_owned(), tab(None)),
         ]);
         tabs.insert("gone".to_owned(), tab(Some(agent("claude", "old"))));
-        let said = |app: &str| Some(Agent { app: app.into(), state: "done".into(), ..Agent::default() });
-        let heard = BTreeMap::from([
-            ("same".to_owned(), said("claude")),
-            ("other".to_owned(), said("codex")),
-            ("new".to_owned(), said("pi")),
-            ("gone".to_owned(), None),
-            ("unknown".to_owned(), None),
-        ]);
+        let heard = vec![said("same", "claude", 1), said("other", "codex", 2), said("new", "pi", 3), left("gone"), left("unknown")];
         assert_eq!(apply(&mut tabs, heard), ["new", "other"]);
         let resume = |tab: &str| tabs[tab].agent.as_ref().map(|agent| agent.resume.len());
         assert_eq!((resume("same"), resume("other"), resume("new"), resume("gone")), (Some(1), Some(0), Some(0), None));
         assert_eq!(tabs["same"].agent.as_ref().map(|agent| agent.state.as_str()), Some("done"));
+    }
+
+    #[test]
+    fn the_same_agent_started_again_is_another_agent() {
+        let old = Agent { app: "claude".into(), pid: 1, resume: vec!["old".into()], folder: "/work/old".into(), ..Agent::default() };
+        let asks = |id: &str| ("a".to_owned(), Said::Part(id.to_owned(), Some("blocked".to_owned())));
+        let tab = |agent: &Agent| BTreeMap::from([("a".to_owned(), Tab { agent: Some(agent.clone()), ..Tab::default() })]);
+        let agent = |tabs: &BTreeMap<String, Tab>| tabs["a"].agent.clone().expect("an agent");
+        // Quit and started again between two readings: the number of its program is another one.
+        let mut tabs = tab(&Agent { parts: [("helper".to_owned(), "blocked".to_owned())].into(), ..old.clone() });
+        assert_eq!(apply(&mut tabs, vec![said("a", "claude", 2)]), ["a"], "it resumes differently, so that is asked again");
+        let new = agent(&tabs);
+        assert_eq!((new.parts.len(), new.resume.len(), new.folder.as_str()), (0, 0, ""), "nothing of the old one is left");
+        // A helper that asked before its agent left does not ask for the next one.
+        let mut tabs = tab(&old);
+        apply(&mut tabs, vec![asks("early"), left("a"), said("a", "claude", 2), asks("late")]);
+        assert_eq!(agent(&tabs).parts.keys().collect::<Vec<_>>(), ["late"]);
+        // And one that left and came back with the same number is still new.
+        let mut tabs = tab(&old);
+        assert_eq!(apply(&mut tabs, vec![left("a"), said("a", "claude", 1)]), ["a"]);
+        assert_eq!(agent(&tabs).resume.len(), 0);
+        // Rex doesn't always say which program speaks. Then the kind of agent is all there is to go by.
+        let mut tabs = tab(&old);
+        assert_eq!(apply(&mut tabs, vec![said("a", "claude", 0)]), Vec::<String>::new());
+        assert_eq!(agent(&tabs).resume, ["old"]);
     }
 
     #[test]
@@ -364,19 +428,18 @@ mod tests {
     fn helpers_come_and_go_with_their_agent() {
         let tab = |agent| Tab { agent, ..Tab::default() };
         let mut tabs = BTreeMap::from([("a".to_owned(), tab(Some(Agent::default()))), ("plain".to_owned(), tab(None))]);
-        let said = |block: &str, id: &str, state: Option<&str>| (block.to_owned(), id.to_owned(), state.map(str::to_owned));
-        apply_parts(
+        let part = |block: &str, id: &str, state: Option<&str>| (block.to_owned(), Said::Part(id.to_owned(), state.map(str::to_owned)));
+        apply(
             &mut tabs,
-            vec![said("a", "one", Some("working")), said("a", "two", Some("blocked")), said("a", "one", None), said("plain", "x", Some("working"))],
+            vec![part("a", "one", Some("working")), part("a", "two", Some("blocked")), part("a", "one", None), part("plain", "x", Some("working"))],
         );
         let parts = |tabs: &BTreeMap<String, Tab>, tab: &str| tabs[tab].agent.as_ref().map(|agent| agent.parts.clone());
         assert_eq!(parts(&tabs, "a"), Some(BTreeMap::from([("two".to_owned(), "blocked".to_owned())])));
         assert_eq!(parts(&tabs, "plain"), None);
         // The same agent keeps its helpers when it says something new. Another agent starts without them.
-        let heard = |app: &str| BTreeMap::from([("a".to_owned(), Some(Agent { app: app.into(), ..Agent::default() }))]);
-        apply(&mut tabs, heard(""));
+        apply(&mut tabs, vec![said("a", "", 0)]);
         assert_eq!(parts(&tabs, "a").map(|parts| parts.len()), Some(1));
-        apply(&mut tabs, heard("pi"));
+        apply(&mut tabs, vec![said("a", "pi", 0)]);
         assert_eq!(parts(&tabs, "a").map(|parts| parts.len()), Some(0));
     }
 
