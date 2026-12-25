@@ -89,6 +89,24 @@ the cursor, also on a tab's own page. The screen says "Going to" and the name at
 backspace leaves a tab's page. `w` puts the cursor on the next tab whose agent is on the wrong
 account, also when it is out of sight or in a closed group. It only picks: `g` goes. `h`, `j`, `k` and `l` move like the arrows, for keyboards without them.
 
+The first line says what the machine has free, what all tabs hold together, and which tab holds
+the most ("largest 7 Api rate limits 2.4 GB"; the 7 is its key). Every group says what its tabs
+hold, with a bar: the group that holds the most is the full length. Sizes are in GB, so they
+read as one column; only a tab under 50 MB keeps its megabytes.
+
+`m` lists the same tabs by memory, the one that holds the most first, each with its size, a bar
+on one scale and what its agent is doing. Tabs in a closed group are in the list too. What
+could not be measured comes last, without a size. A tab keeps the number it has on the tiles,
+the cursor stays on its tab, and every other key works as on the tiles. `m` or `esc` leads
+back. Rows stay where they are while sizes only tremble: a tab moves up when it is bigger by
+more than a fifth than one above it.
+
+What a tab takes of the processor is said as a part of the machine ("1.8 of 16 cores"), in the
+list and on the tab's page ("1.8 of 16 cores, 11% of this machine"). A tile says it only when
+it is news: an agent at work from a quarter of the machine, any other tab from half a core,
+which means something was left running. Under half a core the page says "Almost idle". On
+another machine the number of its cores is not known, and the figure stands alone.
+
 When rextop runs in a Rex tab, the Rex app you are looking at goes there, also into another
 session, and the keys say "go to tab". From any other terminal Rex only puts the tab in front in
 its session, and the keys say "show in Rex". It is the same when two Rex apps are connected:

@@ -8,7 +8,7 @@ use crate::board::{Account, Board, Doing, Tile, Turn, Worker};
 use crate::facts::{Health, Id};
 use crate::keys::{Ask, Key};
 use crate::paint::{Ground, Line, Picture, Tone};
-use crate::screens::{Hint, about, health, hints, of_total, size, span, wrap};
+use crate::screens::{Hint, about, bar, health, hints, of_total, size, span, wrap};
 use crate::words::{Fact, both_ends, cut};
 
 /// Below this a tile is the whole width and three lines.
@@ -23,6 +23,9 @@ const WIDEST: usize = 46;
 const GUTTER: usize = 2;
 /// On the name of a group that opens and closes.
 const FOLD_KEYS: [Hint; 3] = [("arrows", "move"), ("enter", "open or close"), ("q", "quit")];
+/// Where the bar of a group starts, and how long the longest is.
+const BAR_AT: usize = 34;
+const BAR: usize = 10;
 /// How many tiles carry a number. One key each, on every keyboard.
 const NUMBERED: usize = 9;
 /// How long a number that lost its tab is kept away from other tabs. Somebody may still press it for the old one.
@@ -53,33 +56,39 @@ const fn goes(reach: bool) -> &'static str {
     if reach { "go to tab" } else { "show in Rex" }
 }
 
-/// The keys for the tiles: the longest set that fits. Never more than six. The numbers come first, because one key
-/// is the shortest way to a tab. Then how to reach the tabs that have no number.
+/// The keys for the tiles: the longest set that fits. The numbers come first, because one key is the shortest way
+/// to a tab. Then how to reach the tabs that have no number, and the list by memory.
 fn tile_keys(reach: bool, width: usize, numbers: Option<(usize, usize)>, astray: bool, beside: bool) -> Vec<Hint> {
-    let (short, picked) = if reach { ("go", "go to picked") } else { ("show", "show picked") };
+    let short = if reach { "go" } else { "show" };
     // Where tiles stand side by side, up and down alone don't reach every one of them.
     let (few, with_enter) = if beside { ("←↑↓→", "←↑↓→ enter") } else { ("↑↓", "↑↓ enter") };
-    let sets: [Vec<Hint>; 5] = match numbers {
+    let sets: [Vec<Hint>; 6] = match numbers {
         Some((low, high)) => {
             let range = range(low, high);
             [
                 if astray {
-                    vec![(range, goes(reach)), ("arrows", "pick"), ("g", picked), ("enter", "details"), ("w", "wrong account"), ("q", "quit")]
+                    vec![(range, goes(reach)), ("arrows", "pick"), ("g", short), ("enter", "details"), ("m", "memory"), ("w", "wrong account"), ("q", "quit")]
                 } else {
                     vec![]
                 },
-                vec![(range, goes(reach)), ("arrows", "pick"), ("g", picked), ("enter", "details"), ("q", "quit")],
-                vec![(range, goes(reach)), (few, "pick"), ("enter", "details"), ("q", "quit")],
-                vec![(range, short), (few, "pick"), ("enter", "details"), ("q", "quit")],
+                vec![(range, goes(reach)), ("arrows", "pick"), ("g", short), ("enter", "details"), ("m", "memory"), ("q", "quit")],
+                vec![(range, goes(reach)), (few, "pick"), ("enter", "details"), ("m", "memory"), ("q", "quit")],
+                vec![(range, short), (few, "pick"), ("enter", "details"), ("m", "memory"), ("q", "quit")],
+                vec![(range, short), (with_enter, "details"), ("m", "memory"), ("q", "quit")],
                 vec![(range, short), (with_enter, "details"), ("q", "quit")],
             ]
         }
         // Without a number on screen, `g` is the way.
         None => [
-            if astray { vec![("arrows", "pick"), ("g", goes(reach)), ("enter", "details"), ("w", "wrong account"), ("q", "quit")] } else { vec![] },
-            vec![("arrows", "pick"), ("g", goes(reach)), ("enter", "details"), ("q", "quit")],
-            vec![(few, "pick"), ("g", goes(reach)), ("enter", "details"), ("q", "quit")],
-            vec![(few, "pick"), ("g", short), ("enter", "details"), ("q", "quit")],
+            if astray {
+                vec![("arrows", "pick"), ("g", goes(reach)), ("enter", "details"), ("m", "memory"), ("w", "wrong account"), ("q", "quit")]
+            } else {
+                vec![]
+            },
+            vec![("arrows", "pick"), ("g", goes(reach)), ("enter", "details"), ("m", "memory"), ("q", "quit")],
+            vec![(few, "pick"), ("g", goes(reach)), ("enter", "details"), ("m", "memory"), ("q", "quit")],
+            vec![(few, "pick"), ("g", short), ("enter", "details"), ("m", "memory"), ("q", "quit")],
+            vec![(with_enter, "details"), ("g", short), ("m", "memory"), ("q", "quit")],
             vec![(with_enter, "details"), ("g", short), ("q", "quit")],
         ],
     };
@@ -141,13 +150,36 @@ fn fit(pieces: &[String], width: usize) -> String {
     line
 }
 
-/// How much of the processor, in words a person uses. Never a percent over a hundred.
-fn cores(cpu: u32) -> String {
-    match cpu {
-        0 => String::new(),
-        1..100 => format!("{cpu}% of a core"),
-        _ => format!("{}.{} cores", (cpu + 5) / 100, (cpu + 5) % 100 / 10),
+/// A tab's size. In one unit, so the sizes read as one column and "410" never looks like more than "2.4". Only
+/// what would round to nothing keeps its megabytes: a small tab is never "0.0", because something is there.
+fn gb(mb: u64) -> String {
+    if mb < 50 { format!("{mb} MB") } else { format!("{}.{} GB", (mb + 50) / 1000, (mb + 50) % 1000 / 100) }
+}
+
+/// How much of the processor, as a part of the machine's cores: a figure without what it is a part of says
+/// nothing. Empty below half a core, which is nothing to tell. Never a percent over a hundred.
+fn cores(cpu: u32, of: u32) -> String {
+    if cpu < 50 {
+        return String::new();
     }
+    let used = format!("{}.{}", (cpu + 5) / 100, (cpu + 5) % 100 / 10);
+    if of > 0 { format!("{used} of {of} cores") } else { format!("{used} cores") }
+}
+
+/// The same for a tab's own page, where there is room to say what it comes to.
+fn processor(cpu: u32, of: u32) -> String {
+    let share = (cpu + of / 2).checked_div(of).unwrap_or(0);
+    match cpu {
+        0..50 => "Almost idle".to_owned(),
+        _ if share >= 1 => format!("{}, {share}% of this machine", cores(cpu, of)),
+        _ => cores(cpu, of),
+    }
+}
+
+/// Whether a tile says what its tab takes of the processor. An agent that works is expected to, so that is told
+/// from a quarter of the machine. Any other tab that takes half a core left something running.
+fn telling(tile: &Tile, of: u32) -> bool {
+    if tile.turn() == Turn::Working { of > 0 && tile.cpu.saturating_mul(4) >= of.saturating_mul(100) } else { tile.cpu >= 50 }
 }
 
 /// What stands where the agent said nothing. Quieter than real words, except for an error.
@@ -162,7 +194,7 @@ fn silent(doing: Doing) -> (&'static str, bool) {
 }
 
 /// One tile. A shade and an edge, never a line around it.
-fn tile(tile: &Tile, width: usize, tall: bool, picked: bool, number: Option<usize>) -> Vec<Line> {
+fn tile(tile: &Tile, width: usize, tall: bool, picked: bool, number: Option<usize>, most: bool, of: u32) -> Vec<Line> {
     let (turn, inner) = (tile.turn(), width - 3);
     let (_, tone) = name_and_tone(turn);
     let ground = if picked { Ground::Picked } else { Ground::Tile };
@@ -188,14 +220,17 @@ fn tile(tile: &Tile, width: usize, tall: bool, picked: bool, number: Option<usiz
     // Without colors there is no shade, so the whole first line shows where the cursor is.
     let mut lines = vec![if picked { first.under_cursor_after_edge() } else { first }];
     // A tab where nothing runs has no size. Nothing found is not the same as 0 MB.
-    let size = if tile.programs == 0 { String::new() } else { size(tile.mb) };
+    let size = if tile.programs == 0 { String::new() } else { gb(tile.mb) };
     // The size stands at the end of the last line on every tile, so the sizes are a column to compare. Everything
     // else on that line gives way before it does.
     let room = inner - if size.is_empty() { 0 } else { size.width() + 2 };
-    let sized = |left: Line| left.spread(Line::default().add(Tone::Dim, size.clone()).add(Tone::Plain, " "), width);
+    // The one tab that holds the most says so by its weight. Bold also shows without colors and under the cursor.
+    let figure = || if most { Line::default().bold(Tone::Plain, size.clone()) } else { Line::default().add(Tone::Dim, size.clone()) };
+    let sized = |left: Line| left.spread(figure().add(Tone::Plain, " "), width);
+    let cpu = if telling(tile, of) { cores(tile.cpu, of) } else { String::new() };
     let Some(worker) = lead else {
         let what = if tile.programs == 0 { "Nothing running".to_owned() } else { programs(tile.programs) };
-        lines.push(sized(edge().add(Tone::Dim, cut(&what, room))));
+        lines.push(sized(edge().add(Tone::Dim, fit(&[what, cpu], room))));
         return lines.into_iter().map(|line| line.pad(width).on(ground)).collect();
     };
     // An agent on the wrong account is the one to name, also when another agent leads the tab.
@@ -225,7 +260,7 @@ fn tile(tile: &Tile, width: usize, tall: bool, picked: bool, number: Option<usiz
         (true, true) => edge().bold(tone, word),
         (true, false) => edge().add(Tone::Dim, word),
     });
-    let (cpu, place) = (cores(tile.cpu), folder(worker).unwrap_or_default());
+    let place = folder(worker).unwrap_or_default();
     let helping = if worker.helpers > 0 { helpers(worker.helpers) } else { String::new() };
     let long = !says.is_empty() && !loud && says.width() > inner;
     if tall && turn == Turn::NeedsYou && long {
@@ -249,7 +284,7 @@ fn tile(tile: &Tile, width: usize, tall: bool, picked: bool, number: Option<usiz
         // A tab that works a processor hard says so before it says which model does it.
         // Where even that doesn't fit, the model is better than nothing.
         let which = worker.model.as_ref().unwrap_or(&worker.app).as_str().to_owned();
-        let busy = Some(fit(&[label.clone(), which, cpu.clone()], room)).filter(|line| tile.cpu >= 50 && line.ends_with(&cpu));
+        let busy = Some(fit(&[label.clone(), which, cpu.clone()], room)).filter(|line| !cpu.is_empty() && line.ends_with(&cpu));
         let who = busy.unwrap_or_else(|| who(worker, &label, "", false, room));
         lines.push(sized(who_line(edge(), &who, &label, wrong)));
     }
@@ -318,6 +353,97 @@ fn further(arrow: &str, counts: [usize; 5], astray: usize, width: usize) -> Stri
         }
         kept -= 1;
     }
+}
+
+/// The tab that holds the most memory, when anything was measured.
+fn most(board: &Board) -> Option<&Tile> {
+    board.tiles.iter().flatten().filter(|tile| tile.programs > 0 && tile.mb > 0).max_by_key(|tile| tile.mb)
+}
+
+/// The machine and its free memory, then what the tabs hold together and which tab holds the most. One line at
+/// every size: what doesn't fit is left out, the name of the tab first, then the machine's total. Says whether the
+/// largest tab is named.
+fn header(board: &Board, width: usize, largest: Option<(&Tile, Option<usize>)>) -> (Line, bool) {
+    let (tone, state) = health(board.memory.health(), &about(board.memory.free_mb));
+    let known = !matches!(board.memory.health(), Health::LastSeen(_));
+    let name = cut(board.name.as_str(), width - 7 - state.width());
+    let start = Line::default().bold(Tone::Plain, format!("  {name}")).add(tone, "  ● ").bold(tone, state.as_str());
+    let whole = if known && width >= NARROW { start.clone().add(Tone::Dim, of_total(board.memory, &state)) } else { start.clone() };
+    // Summed from what was measured, not from the rounded figures on the tiles.
+    let held: u64 = board.tiles.iter().flatten().filter(|tile| tile.programs > 0).map(|tile| tile.mb).sum();
+    if held == 0 {
+        return (whole, false);
+    }
+    let tabs = |line: Line, gap: &str| line.add(Tone::Dim, format!("{gap}tabs ")).add(Tone::Plain, gb(held));
+    let (long, short) = (tabs(whole, "   "), tabs(start.clone(), "   "));
+    if let Some((tile, number)) = largest {
+        let (number, size) = (number.map_or_else(String::new, |number| format!("{number} ")), gb(tile.mb));
+        for base in [&long, &short] {
+            let room = width.saturating_sub(base.width() + 11 + number.len() + 1 + size.len() + 1);
+            if room >= tile.name.as_str().width().min(12) {
+                let name = cut(tile.name.as_str(), room);
+                let line = base.clone().add(Tone::Dim, "   largest ").bold(Tone::Plain, number).add(Tone::Plain, format!("{name} ")).bold(Tone::Plain, size);
+                return (line, true);
+            }
+        }
+    }
+    let narrow = tabs(start.clone(), " · ");
+    match (long.width() < width, narrow.width() < width) {
+        (true, _) => (long, false),
+        (false, true) => (narrow, false),
+        (false, false) => (start, false),
+    }
+}
+
+/// Why a tab is where it is in the list by memory: what its agent does and since when, as the main screen says why
+/// a thing can go. The wrong account comes before everything. `true` when the words must stand out.
+fn reason(tile: &Tile, of: u32, room: usize) -> (String, bool) {
+    let astray = tile.workers.iter().find(|worker| worker.wrong()).and_then(|worker| worker.account.as_ref()).map(account);
+    let loud = astray.is_some();
+    if let Some((label, _)) = astray.filter(|(label, _)| label.width() <= room) {
+        return (label, true);
+    }
+    let Some(worker) = tile.lead() else {
+        let what = if tile.programs == 0 { "nothing running".to_owned() } else { programs(tile.programs) };
+        let long = fit(&[what, cores(tile.cpu, of)], room);
+        return (if long.width() <= room && room >= 15 { long } else { "no agent".to_owned() }, false);
+    };
+    let time = worker.minutes.filter(|minutes| *minutes > 0).map(span);
+    let (long, short) = match (worker.doing, time) {
+        (Doing::Asks, Some(time)) => (format!("needs you for {time}"), "needs you"),
+        (Doing::Asks, None) => ("needs you".to_owned(), "needs you"),
+        (Doing::Failed, Some(time)) => (format!("stopped on an error {time} ago"), "error"),
+        (Doing::Failed, None) => ("stopped on an error".to_owned(), "error"),
+        (Doing::Finished, Some(time)) => (format!("finished {time} ago"), "finished"),
+        (Doing::Finished, None) => ("finished".to_owned(), "finished"),
+        (Doing::Working, Some(time)) => (format!("working for {time}"), "working"),
+        (Doing::Working, None) => ("working".to_owned(), "working"),
+        (Doing::Quiet, Some(time)) => (format!("quiet for {time}"), "quiet"),
+        (Doing::Quiet, None) => ("quiet".to_owned(), "quiet"),
+    };
+    let idle = if tile.programs == 0 { "nothing running".to_owned() } else { cores(tile.cpu, of) };
+    let both = if idle.is_empty() { long.clone() } else { format!("{long}, {idle}") };
+    // On the wrong account, with no room for the account's name: the words still say so.
+    let short = match (loud, room >= 13) {
+        (true, true) => "wrong account",
+        (true, false) => "wrong",
+        (false, _) => short,
+    };
+    // What a tab takes of the processor tells more than since when.
+    let brief = if idle.is_empty() || loud { String::new() } else { format!("{short}, {idle}") };
+    let fits = |text: &String| !text.is_empty() && text.width() <= room;
+    (
+        if fits(&both) {
+            both
+        } else if fits(&brief) {
+            brief
+        } else if fits(&long) && !loud {
+            long
+        } else {
+            short.to_owned()
+        },
+        loud,
+    )
 }
 
 /// What the cursor is on. A tab, not a place, so a refresh can't swap it for another.
@@ -449,6 +575,13 @@ pub struct Grid {
     reach: (bool, u64),
     /// The terminal is smaller than the smallest screen, so part of it is cut off.
     cramped: bool,
+    /// The tabs are drawn as one list, the one that holds the most memory first.
+    ranked: bool,
+    /// The order that list was last drawn in. Keys move over what was drawn, and the rows stay where they are while
+    /// sizes only tremble.
+    order: Vec<Id>,
+    /// The first row of that list on screen.
+    first: usize,
 }
 
 /// What a key was asked back, until the same key answers it.
@@ -482,6 +615,9 @@ impl Default for Grid {
             painted: None,
             reach: (false, 0),
             cramped: false,
+            ranked: false,
+            order: vec![],
+            first: 0,
         }
     }
 }
@@ -556,7 +692,11 @@ impl Grid {
 
     /// Keeps the cursor on its tab, or on the first one before any key.
     fn sync(&mut self, plan: &Plan) -> Vec<Vec<Spot>> {
-        let rows = plan.spots();
+        self.settle_on(plan.spots())
+    }
+
+    /// Keeps the cursor on its tab among these rows, or puts it on the first one.
+    fn settle_on(&mut self, rows: Vec<Vec<Spot>>) -> Vec<Vec<Spot>> {
         let all: Vec<Spot> = rows.iter().flatten().copied().collect();
         // A tab that was closed in Rex, or a group that is empty now, leaves the cursor at the top. A cursor on the
         // name of a group that emptied was on no tab, so no key was meant for one.
@@ -754,7 +894,7 @@ impl Grid {
         }
         let (width, height) = self.size;
         let plan = self.plan(board, width, height - 6);
-        let rows = self.sync(&plan);
+        let rows = if self.ranked { self.settle_on(self.ranks(board)) } else { self.sync(&plan) };
         // Whether the cursor was drawn where it is now. Keys can arrive faster than the screen is drawn.
         let seen = self.spot == self.painted;
         // A key that moves the cursor is a new choice, when it starts from a place the cursor was seen on.
@@ -787,6 +927,14 @@ impl Grid {
             self.fell = false;
         }
         match key {
+            // The same tabs as a list by memory, and back. The cursor stays on its tab, and every number means the
+            // tab it meant before. g waits until the cursor was seen on the other screen.
+            Key::Char('m') | Key::Esc if self.ranked || key != Key::Esc => {
+                (self.ranked, self.painted) = (!self.ranked, None);
+                if let Some(tile) = self.picked(board).filter(|_| !self.ranked) {
+                    self.back(tile.id, tile.turn());
+                }
+            }
             Key::Esc => {}
             Key::Next => return Some(Ask::NextMachine),
             Key::Previous => return Some(Ask::PreviousMachine),
@@ -855,7 +1003,7 @@ impl Grid {
     }
 
     /// The name of a group. With `shown`, it says how many of its tabs are on screen.
-    fn heading(band: &Band, picked: bool, width: usize, shown: Option<usize>, held: u64, astray: usize) -> Line {
+    fn heading(band: &Band, picked: bool, width: usize, shown: Option<usize>, (held, longest): (u64, u64), astray: usize) -> Line {
         let Band::Heading { turn, count, open } = band else { return Line::default() };
         let count = shown.map_or_else(|| count.to_string(), |shown| format!("{shown} of {count}"));
         let (name, tone) = name_and_tone(*turn);
@@ -864,23 +1012,26 @@ impl Grid {
             Some(false) => "  ▸",
             None => "",
         };
-        // A group that opens and closes says what it holds, open or not: that is what a person low on memory looks for.
-        let held = if open.is_some() && held > 0 { format!(" · {}", size(held)) } else { String::new() };
+        // Every group says what it holds, open or not: a total above its parts, as on the main screen.
+        let mb = held;
+        let held = if mb > 0 { format!(" · {}", gb(mb)) } else { String::new() };
         // A closed group hides its tabs, but never that one of them is on the wrong account.
         let wrong = if *open == Some(false) && astray > 0 { format!(" · {astray} on the wrong account") } else { String::new() };
         let start = Line::default().add(tone, if picked { "▌ " } else { "  " }).bold(tone, name).add(Tone::Dim, format!("  {count}"));
         // Where both don't fit, the account matters more than the memory.
         let held = if start.width() + held.width() + wrong.width() + mark.width() <= width { held } else { String::new() };
-        let line = start.add(Tone::Dim, held).bold(Tone::Plain, wrong).add(Tone::Dim, mark).pad(width);
+        let said = !held.is_empty();
+        let line = start.add(Tone::Dim, held).bold(Tone::Plain, wrong).add(Tone::Dim, mark);
+        // The main screen's bar, where the names of the groups give it one edge to start from and one scale: the
+        // group that holds the most is the full length. Never without its figure.
+        let line =
+            if said && width >= BAR_AT + BAR + 2 && line.width() + 2 <= BAR_AT { line.pad(BAR_AT).add(tone, bar(mb, longest, BAR as u64)) } else { line };
+        let line = line.pad(width);
         if picked { line.under_cursor_after_edge() } else { line }
     }
 
     fn tiles(&mut self, board: &Board, width: usize, height: usize) -> Vec<Line> {
-        let (tone, state) = health(board.memory.health(), &about(board.memory.free_mb));
-        let known = !matches!(board.memory.health(), Health::LastSeen(_));
-        let name = cut(board.name.as_str(), width - 7 - state.width());
-        let line = Line::default().bold(Tone::Plain, format!("  {name}")).add(tone, "  ● ").bold(tone, state.as_str());
-        let mut out = vec![Line::default(), if known && width >= NARROW { line.add(Tone::Dim, of_total(board.memory, &state)) } else { line }, Line::default()];
+        let mut out = vec![Line::default(), header(board, width, None).0, Line::default()];
         let room = height - 6;
         let empty = match &board.tiles {
             None => Some("Rex isn't answering. Can't tell which tabs are open."),
@@ -946,6 +1097,10 @@ impl Grid {
             self.question = None;
         }
         let number = |id: Id| slots.iter().position(|slot| *slot == Some(id)).map(|at| at + 1);
+        // With its number, when it has one: that key goes there.
+        let largest = most(board);
+        let (line, named_largest) = header(board, width, largest.map(|tile| (tile, number(tile.id))));
+        out[1] = line;
         let (mut hidden, mut full, mut astray) = ([0; 5], false, 0);
         // What was scrolled away upwards. Somebody waiting there must not be forgotten.
         let (mut above, mut astray_above) = ([0; 5], 0);
@@ -981,6 +1136,8 @@ impl Grid {
                                 plan.tall || (plan.asking && *turn == Turn::NeedsYou),
                                 self.spot == Some(Spot::Tile(one.id)),
                                 number(one.id),
+                                largest.is_some_and(|most| most.id == one.id),
+                                board.cores,
                             )
                         })
                         .collect();
@@ -998,9 +1155,10 @@ impl Grid {
             let Some((line, band, picked)) = name else { continue };
             // "2 of 3" only where some are on screen and some are not. A closed group shows none, and says so by its mark.
             let part = Some(shown[turn]).filter(|shown| *shown > 0 && hidden[turn] + above[turn] > 0);
-            let held = board.of(Turn::ALL[turn]).map(|tile| tile.mb).sum();
+            let held = |turn: Turn| board.of(turn).filter(|tile| tile.programs > 0).map(|tile| tile.mb).sum::<u64>();
+            let longest = Turn::ALL.into_iter().map(held).max().unwrap_or(0);
             let astray = board.of(Turn::ALL[turn]).filter(|tile| tile.wrong()).count();
-            body[line] = Self::heading(&band, picked, width, part, held, astray);
+            body[line] = Self::heading(&band, picked, width, part, (held(Turn::ALL[turn]), longest), astray);
         }
         body.resize_with(room, Line::default);
         let up = further("↑", above, astray_above, width);
@@ -1013,8 +1171,24 @@ impl Grid {
         out.extend(body);
         let text = further("↓", hidden, astray, width);
         let beside = spare && !text.is_empty() && self.noted().is_some();
-        // An empty line under the tiles, so what follows never reads as the caption of the last one.
-        out.push(if beside { self.status(width) } else { Line::default() });
+        // An empty line under the tiles, so what follows never reads as the caption of the last one. Where the top
+        // line had no room to name the tab that holds the most, this line does, with the key that lists them all.
+        let key = match largest.filter(|_| spare && !named_largest) {
+            Some(tile) => {
+                let size = gb(tile.mb);
+                let name = cut(tile.name.as_str(), width.saturating_sub(16 + size.len()));
+                Line::default()
+                    .add(Tone::Plain, "  ")
+                    .bold(Tone::Plain, "m")
+                    .add(Tone::Dim, " largest: ")
+                    .add(Tone::Plain, format!("{name} "))
+                    .bold(Tone::Plain, size)
+            }
+            None => Line::default(),
+        };
+        // Feedback takes this line before it takes the one that says what is out of sight.
+        let free = spare && self.noted().is_some();
+        out.push(if beside || free { self.status(width) } else { key });
         // The key in it reads as a key, like those on the last line.
         let further = match text.split_once(" w ") {
             Some((arrow, rest)) => Line::default().add(Tone::Dim, format!("{arrow} ")).bold(Tone::Plain, "w").add(Tone::Dim, format!(" {rest}")),
@@ -1030,7 +1204,107 @@ impl Grid {
                 tile_keys(board.reach, width, numbers.clone().min().zip(numbers.max()), board.tiles.iter().flatten().any(Tile::wrong), beside)
             }
         };
-        out.extend([if self.noted().is_some() && !beside { self.status(width) } else { further }, hints(&keys, width)]);
+        out.extend([if self.noted().is_some() && !beside && !free { self.status(width) } else { further }, hints(&keys, width)]);
+        out
+    }
+
+    /// The tabs in the order of the list by memory: the one that holds the most first, what could not be measured
+    /// last. Rows stay where they were drawn while sizes only tremble, as tabs without an agent do on the tiles.
+    fn rank<'a>(&mut self, board: &'a Board) -> Vec<&'a Tile> {
+        let mut by_size: Vec<&Tile> = board.tiles.iter().flatten().collect();
+        by_size.sort_by_key(|tile| (tile.programs == 0, std::cmp::Reverse(tile.mb)));
+        let was = |tile: &&Tile| self.order.iter().position(|one| *one == tile.id).unwrap_or(usize::MAX);
+        let mut kept = by_size.clone();
+        kept.sort_by_cached_key(was);
+        // Is a tab clearly bigger than one that stands before it, or measured after one that is not?
+        let (mut smallest, mut clear, mut blank) = (u64::MAX, self.order.is_empty(), false);
+        for tile in &kept {
+            if tile.programs == 0 {
+                blank = true;
+                continue;
+            }
+            clear |= blank || (smallest != u64::MAX && tile.mb.saturating_mul(5) > smallest.saturating_mul(6));
+            smallest = smallest.min(tile.mb);
+        }
+        let order = if clear { by_size } else { kept };
+        self.order = order.iter().map(|tile| tile.id).collect();
+        order
+    }
+
+    /// The rows of the list by memory, as they were last drawn.
+    fn ranks(&self, board: &Board) -> Vec<Vec<Spot>> {
+        let drawn = self.order.iter().filter(|id| board.tile(**id).is_some()).map(|id| vec![Spot::Tile(*id)]);
+        let rows: Vec<Vec<Spot>> = drawn.collect();
+        // Before the first drawing there is no order yet. New tabs come last until they are drawn.
+        let new = board.tiles.iter().flatten().filter(|tile| !self.order.contains(&tile.id)).map(|tile| vec![Spot::Tile(tile.id)]);
+        rows.into_iter().chain(new).collect()
+    }
+
+    /// Every tab as one list, the one that holds the most memory first: the main screen's row, for tabs. One
+    /// column and one scale, so the bars can be compared. A tab keeps the number it has on the tiles.
+    fn list(&mut self, board: &Board, width: usize, height: usize) -> Vec<Line> {
+        let mut out = vec![Line::default(), header(board, width, None).0, Line::default()];
+        let order = self.rank(board);
+        self.settle_on(order.iter().map(|tile| vec![Spot::Tile(tile.id)]).collect());
+        let room = height - 7;
+        let here = order.iter().position(|tile| self.spot == Some(Spot::Tile(tile.id))).unwrap_or(0);
+        self.first = self.first.min(here).max((here + 1).saturating_sub(room)).min(order.len().saturating_sub(room));
+        // A row in sight gets a number that is free, as a tile does. No number changes hands for it.
+        let in_sight: Vec<(Id, Turn)> = order.iter().skip(self.first).take(room).map(|tile| (tile.id, tile.turn())).collect();
+        self.assign(board, &in_sight);
+        let longest = order.iter().filter(|tile| tile.programs > 0).map(|tile| tile.mb).max().unwrap_or(0);
+        let largest = most(board).map(|tile| tile.id);
+        // The name gets a third of the line, the reason what is left. Below 56 columns there is no room for a bar.
+        let bars = width >= 56;
+        let name_room = if bars { ((width - 4) / 3).clamp(16, 30) } else { width.saturating_sub(4 + 2 + 7 + 2 + 9 + 1).max(8) };
+        out.push(Line::default().bold(Tone::Plain, "  Most memory first"));
+        if self.first > 0 {
+            out[2] = Line::default().add(Tone::Dim, format!("  ↑ {} more", self.first));
+        }
+        for tile in order.iter().skip(self.first).take(room) {
+            let picked = self.spot == Some(Spot::Tile(tile.id));
+            let (_, tone) = name_and_tone(tile.turn());
+            let number = self.slots.iter().position(|slot| *slot == Some(tile.id)).map_or_else(|| "  ".to_owned(), |at| format!("{} ", at + 1));
+            let name = cut(tile.name.as_str(), name_room);
+            let line = Line::default().add(tone, if picked { "▌ " } else { "  " }).bold(tone, number);
+            let line = if picked { line.bold(Tone::Plain, name) } else { line.add(Tone::Plain, name) }.pad(4 + name_room + 2);
+            let measured = tile.programs > 0;
+            let size = format!("{:>7}", if measured { gb(tile.mb) } else { String::new() });
+            let line = if largest == Some(tile.id) { line.bold(Tone::Plain, size) } else { line.add(Tone::Plain, size) };
+            let drawn = if measured && tile.mb > 0 { bar(tile.mb, longest, BAR as u64) } else { String::new() };
+            let line = if bars { line.add(Tone::Plain, "  ").add(tone, drawn).pad(4 + name_room + 2 + 7 + 2 + BAR) } else { line };
+            let room = width.saturating_sub(line.width() + 3);
+            let (why, loud) = reason(tile, board.cores, room);
+            let line = line.add(Tone::Plain, "  ");
+            let line = if loud { line.bold(Tone::Plain, why) } else { line.add(Tone::Dim, why) }.pad(width);
+            out.push(if picked { line.under_cursor_after_edge() } else { line });
+        }
+        out.resize_with(height - 3, Line::default);
+        let below = order.len().saturating_sub(self.first + room);
+        let wrong = order.iter().filter(|tile| tile.wrong()).count();
+        // Where a row has no room for the account's name, this line names the key that finds it.
+        let more = match (below > 0, wrong > 0 && !bars) {
+            (true, true) => format!("  ↓ {below} more · w {wrong} on the wrong account"),
+            (true, false) => format!("  ↓ {below} more"),
+            (false, true) => format!("  w {wrong} on the wrong account"),
+            (false, false) => String::new(),
+        };
+        let more = Line::default().add(Tone::Dim, cut(&more, width));
+        let numbers =
+            (1..=NUMBERED).filter(|number| self.slots[number - 1].is_some_and(|id| order.iter().skip(self.first).take(room).any(|tile| tile.id == id)));
+        let astray = board.tiles.iter().flatten().any(Tile::wrong);
+        // The same keys as on the tiles, and m leads back to them.
+        let range = numbers.clone().min().zip(numbers.max());
+        let keys: Vec<Hint> =
+            tile_keys(board.reach, width, range, astray, false).into_iter().map(|(key, does)| if key == "m" { (key, "tiles") } else { (key, does) }).collect();
+        // The way back is never left out.
+        let short = if board.reach { "go" } else { "show" };
+        let keys = match (keys.iter().any(|(key, _)| *key == "m"), range) {
+            (true, _) => keys,
+            (false, Some((low, high))) => vec![(self::range(low, high), short), ("↑↓", "pick"), ("m", "tiles"), ("q", "quit")],
+            (false, None) => vec![("↑↓", "pick"), ("g", short), ("m", "tiles"), ("q", "quit")],
+        };
+        out.extend([if self.noted().is_some() { self.status(width) } else { Line::default() }, more, hints(&keys, width)]);
         out
     }
 
@@ -1113,8 +1387,9 @@ impl Grid {
             body.extend(rows("Memory", "Nothing is running in this tab".to_owned(), false));
         } else {
             body.extend(rows("Memory", format!("{} in {}", size(one.mb), programs(one.programs)), false));
+            // Nothing measured is not the same as idle, so a tab without a figure says nothing.
             if one.cpu > 0 {
-                body.extend(rows("Processor", cores(one.cpu), false));
+                body.extend(rows("Processor", processor(one.cpu, board.cores), false));
             }
         }
         let room = height - out.len() - 2;
@@ -1158,7 +1433,8 @@ impl Grid {
                 None => self.left(),
             }
         }
-        let picture = Picture(self.tiles(board, width, height));
+        let listed = self.ranked && board.tiles.as_ref().is_some_and(|tiles| !tiles.is_empty());
+        let picture = Picture(if listed { self.list(board, width, height) } else { self.tiles(board, width, height) });
         // The question has been on screen from here on, so the same key again is an answer to it, once there was
         // time to read it. And the cursor has been seen where it is.
         if let Some(question) = &mut self.question {

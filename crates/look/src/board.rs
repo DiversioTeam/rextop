@@ -136,6 +136,9 @@ pub struct Board {
     /// Which promise that is. It counts up whenever another app is meant, or none.
     #[serde(skip)]
     pub(crate) promise: u64,
+    /// How many processor cores the machine has, so a tab's use can be said as a part of them. 0 when not known.
+    #[serde(default)]
+    pub(crate) cores: u32,
 }
 
 impl Board {
@@ -143,7 +146,7 @@ impl Board {
     /// finished earlier. The app has no say in the order.
     #[must_use]
     pub fn new(name: Name, memory: Memory, tiles: Option<Vec<Tile>>) -> Self {
-        let mut board = Self { name, memory, tiles, reach: false, promise: 0 };
+        let mut board = Self { name, memory, tiles, reach: false, promise: 0, cores: 0 };
         board.sort();
         board
     }
@@ -188,6 +191,13 @@ impl Board {
     #[must_use]
     pub const fn reach(mut self, yes: bool) -> Self {
         self.reach = yes;
+        self
+    }
+
+    /// Says how many processor cores the machine has.
+    #[must_use]
+    pub const fn cores(mut self, cores: u32) -> Self {
+        self.cores = cores;
         self
     }
 

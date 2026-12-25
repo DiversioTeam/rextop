@@ -293,7 +293,10 @@ pub fn board(reading: &Reading) -> Board {
         programs: u32::try_from(window.programs).unwrap_or(u32::MAX),
     };
     let tiles = reading.tabs.as_ref().map(|tabs| windows(reading, tabs).iter().map(tile).collect());
-    Board::new(Name::fit(&reading.name), reading.memory, tiles)
+    // A tab's use of the processor is said as a part of the machine's cores. Only this machine's are known here.
+    let here = reading.name == crate::collect::machine_name();
+    let cores = std::thread::available_parallelism().ok().filter(|_| here).and_then(|count| u32::try_from(count.get()).ok());
+    Board::new(Name::fit(&reading.name), reading.memory, tiles).cores(cores.unwrap_or(0))
 }
 
 /// The session and the tab behind a tile, and what the tab is called.

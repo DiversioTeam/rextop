@@ -802,6 +802,12 @@ fn every_grid(board: &Board, mut check: impl FnMut(&Picture, usize, usize, &str)
         keys.extend([Right, Down, Enter, Down, Esc, Left, Down, PageDown, Enter, Esc, Enter, Esc]);
     }
     keys.extend([PageUp, Up, Up, Right, Right, Right, Enter, Char('g'), Esc]);
+    // The same tabs as a list by memory, to its end and back.
+    keys.push(Char('m'));
+    for _ in 0..9 {
+        keys.extend([Down, Down, Enter, Down, Esc]);
+    }
+    keys.extend([PageUp, Char('w'), Char('9'), Char('m'), Down, Char('m'), Esc]);
     for (width, height) in SIZES {
         let mut view = Grid::default();
         check(&view.draw(board, width, height), width, height, "start");
@@ -909,7 +915,8 @@ fn an_account_that_is_not_the_expected_one_says_so_in_words() {
     let line = text.lines().position(|line| line.contains("Personal, not Company")).expect("said");
     assert!(text.lines().nth(line + 1).is_some_and(|next| next.contains("Codex gpt-9 high")), "{text}");
     // It comes first in its group, and when it is further down, the line about what is further down names it first.
-    assert!(text.find("Flaky test hunt") < text.find("Api rate limits"), "{text}");
+    let tiles = text.lines().skip(3).collect::<Vec<_>>().join("\n");
+    assert!(tiles.find("Flaky test hunt") < tiles.find("Api rate limits"), "{text}");
     let small = tabs_at(&board(), 38, 20, &[]).1.text();
     assert!(small.contains("↓ w 1 on the wrong account, 13 more"), "{small}");
     let middle = tabs_at(&board(), 60, 20, &[]).1.text();
@@ -1463,13 +1470,14 @@ fn a_tile_keeps_the_model_before_the_name_of_the_agent() {
     assert!(wide.contains("Company · opus-9") && !wide.contains("Claude …"), "{wide}");
     let small = tabs_at(&board, 38, 20, &[]).1.text();
     assert!(small.contains("Company · sonnet-9"), "{small}");
-    // A tab that works a processor hard says so, and still says which model does it.
-    let phone = tabs_at(&board, 44, 40, &[]).1.text();
-    assert!(phone.contains("Company · opus-9 · 1.8 cores"), "{phone}");
+    // Where an agent's name gives way to what its tab takes of the processor, the model stays.
+    let hard = with(&board, "Api rate limits", |tile| tile.cpu = 480);
+    let phone = tabs_at(&hard, 59, 40, &[]).1.text();
+    assert!(phone.contains("Company · opus-9 · 4.8 of 16 cores"), "{phone}");
     // A request that came in this minute says so in a word.
     let asks = changed(&board, "Api rate limits", Some(crate::board::Doing::Asks));
     let text = tabs_at(&asks, 100, 34, &[]).1.text();
-    let line = text.lines().find(|line| line.contains("Api rate limits")).expect("it");
+    let line = text.lines().skip(3).find(|line| line.contains("Api rate limits")).expect("it");
     assert!(line.contains("now") && !line.contains("0m"), "{line}");
 }
 
@@ -1868,8 +1876,8 @@ fn only_these_keys_do_anything_on_the_tabs() {
     for page in [vec![], vec![Key::Enter]] {
         // On the tiles a number goes to a tab. On a tab's own page it does nothing.
         let numbers = if page.is_empty() { "123456789" } else { "" };
-        // And w picks the tab on the wrong account.
-        let picks = if page.is_empty() { "w" } else { "" };
+        // And w picks the tab on the wrong account, and m lists the tabs by memory.
+        let picks = if page.is_empty() { "wm" } else { "" };
         for c in ('!'..='~').filter(|c| !"qg".contains(*c) && !numbers.contains(*c) && !picks.contains(*c)) {
             let (mut view, before) = tabs_at(&board, 80, 24, &page);
             assert_eq!(view.press(Key::Char(c), &board), None, "{c}");
@@ -2089,4 +2097,162 @@ fn a_key_acts_only_on_a_screen_that_was_there_when_it_was_typed() {
     let (asked, text) = asked_after(vec![News::Resized, News::Key(Key::Down, Instant::now())]);
     assert_eq!(asked, 0);
     assert!(!text.contains("Screen changed"), "{text}");
+}
+
+/// The sample with one of its tabs changed.
+fn with(from: &Board, name: &str, change: impl Fn(&mut crate::Tile)) -> Board {
+    let mut tiles = from.tiles.clone().expect("tiles");
+    change(tiles.iter_mut().find(|tile| tile.name.as_str() == name).expect("that tab"));
+    Board { tiles: Some(tiles), ..from.clone() }
+}
+
+#[test]
+fn a_size_says_what_it_is_a_part_of() {
+    let board = board();
+    for (width, height) in [(160, 45), (100, 34), (80, 24), (38, 20)] {
+        let text = tabs_at(&board, width, height, &[]).1.text();
+        // One unit on every tile, so "410" never looks like more than "2.4".
+        assert!(!text.contains("410 MB") && !text.contains("900 MB"), "{width}x{height}\n{text}");
+        // What the tabs hold together stands beside what the machine has free.
+        let top = text.lines().nth(1).expect("the machine");
+        assert!(top.contains("30 GB free") && top.contains("tabs 12.7 GB"), "{width}x{height}: {top}");
+        // Every group says what it holds, not only those that fold.
+        assert!(text.contains("Needs you  3 · 2.3 GB"), "{width}x{height}\n{text}");
+    }
+    // The tab that holds the most is named on the first line, with the number that goes to it.
+    let wide = tabs_at(&board, 100, 34, &[]).1;
+    assert!(wide.text().lines().nth(1).is_some_and(|top| top.ends_with("largest 7 Api rate limits 2.4 GB")), "{}", wide.text());
+    assert_eq!(number_of(&wide, "Api rate limits"), Some('7'));
+    for group in ["Needs you  3 · 2.3 GB", "Finished  2 · 0.7 GB", "Working  3 · 4.4 GB", "Quiet  5 · 3.1 GB", "Other tabs  4 · 2.3 GB"] {
+        assert!(wide.text().contains(group), "{group}\n{}", wide.text());
+    }
+    // The groups have the main screen's bar, on one scale: the group that holds the most is the full length.
+    let bar_of =
+        |group: &str| wide.text().lines().find(|line| line.trim_start().starts_with(group)).map(|line| line.chars().filter(|c| "━╸".contains(*c)).count());
+    assert_eq!(bar_of("Working"), Some(10), "{}", wide.text());
+    assert!(bar_of("Finished") < bar_of("Needs you") && bar_of("Needs you") < bar_of("Quiet"), "{}", wide.text());
+    let starts: Vec<usize> = wide.text().lines().filter_map(|line| line.chars().position(|c| "━╸".contains(c))).collect();
+    assert!(starts.len() == 5 && starts.iter().all(|at| *at == starts[0]), "the bars start in one column: {starts:?}");
+    // Where the first line has no room for its name, a line of its own names it and the key that lists them all.
+    let phone = tabs_at(&board, 38, 20, &[]).1.text();
+    assert!(phone.contains("m largest: Api rate limits 2.4 GB"), "{phone}");
+    // The top job loses nothing for it: seven tabs at 80 by 24, three on the smallest screen.
+    assert_eq!(numbers(&tabs_at(&board, 80, 24, &[]).1).len(), 7);
+    assert_eq!(numbers(&tabs_at(&board, 38, 20, &[]).1).len(), 3);
+    // A tab too small for one decimal is not "0.0", and nothing measured is no figure at all.
+    let open = tabs_at(&board, 160, 45, &[]).1.text();
+    assert!(open.contains("5 MB") && !open.contains("0.0 GB"), "{open}");
+    let nothing = Board {
+        tiles: board.tiles.clone().map(|mut tiles| {
+            tiles.iter_mut().for_each(|tile| (tile.mb, tile.programs) = (0, 0));
+            tiles
+        }),
+        ..board.clone()
+    };
+    let text = tabs_at(&nothing, 100, 34, &[]).1.text();
+    let top = text.lines().nth(1).expect("the machine");
+    assert!(!top.contains("tabs ") && !top.contains("largest") && !text.contains('━') && !text.contains(" GB  "), "{text}");
+}
+
+#[test]
+fn processor_use_is_said_as_a_part_of_the_machine_and_only_when_it_is_news() {
+    let board = board();
+    // An agent at work may use cores. 1.8 of 16 is no news, so the tile leaves it to the list and the tab's page.
+    let calm = tabs_at(&board, 160, 45, &[]).1.text();
+    assert!(!calm.contains("cores") && !calm.contains("of a core"), "{calm}");
+    // From a quarter of the machine it is.
+    let hard = with(&board, "Api rate limits", |tile| tile.cpu = 480);
+    let text = tabs_at(&hard, 160, 45, &[]).1.text();
+    assert!(text.contains("shop-api · 4.8 of 16 cores"), "{text}");
+    // A tab that finished and still takes half a core left something running.
+    let left = with(&board, "Docs cleanup", |tile| tile.cpu = 60);
+    let text = tabs_at(&left, 160, 45, &[]).1.text();
+    assert!(text.contains("handbook · 0.6 of 16 cores"), "{text}");
+    // The page of a tab says what it comes to. A tab without a figure says nothing: not measured is not idle.
+    let top = [Key::Char('m'), Key::PageUp, Key::PageUp, Key::PageUp, Key::PageUp, Key::Enter];
+    let page = tabs_at(&board, 100, 34, &top).1.text();
+    assert!(page.contains("Api rate limits") && page.contains("1.8 of 16 cores, 11% of this machine"), "{page}");
+    let idle = tabs_at(&board, 100, 34, &[Key::Enter]).1.text();
+    assert!(!idle.contains("Processor"), "{idle}");
+    // On a machine whose cores are not known, the figure stands alone rather than against a guess.
+    let unknown = Board { cores: 0, ..left };
+    let text = tabs_at(&unknown, 160, 45, &[]).1.text();
+    assert!(text.contains("handbook · 0.6 cores") && !text.contains(" of 0 "), "{text}");
+}
+
+#[test]
+fn m_lists_the_tabs_by_memory_and_changes_no_number() {
+    let board = board();
+    let (mut view, tiles) = tabs_at(&board, 100, 34, &[]);
+    let before = numbers(&tiles);
+    view.press(Key::Char('m'), &board);
+    let list = view.draw(&board, 100, 34);
+    let text = list.text();
+    // The one that holds the most first, with the main screen's bar on one scale, and why it is there.
+    let rows: Vec<&str> = text.lines().skip_while(|line| !line.contains("Most memory first")).skip(1).take_while(|line| !line.trim().is_empty()).collect();
+    assert_eq!(rows.len(), 17, "every tab, also those in a group that is closed on the tiles\n{text}");
+    assert!(rows[0].contains("7 Api rate limits") && rows[0].contains("2.4 GB  ━━━━━━━━━━  working for 41m, 1.8 of 16 cores"), "{}", rows[0]);
+    assert!(rows[1].contains("Development server") && rows[1].contains("2.1 GB  ━━━━━━━━━ "), "{}", rows[1]);
+    assert!(rows[2].contains("Payments refactor") && rows[2].contains("quiet for 2d"), "{}", rows[2]);
+    let column = |row: &&str| row.find(" GB").or_else(|| row.find(" MB")).map(|at| row[..at].chars().count());
+    assert!(rows[..16].iter().all(|row| column(row) == column(&rows[0])), "the sizes are one column\n{text}");
+    // The wrong account is said in the row, in words.
+    assert!(rows.iter().any(|row| row.contains("Flaky test hunt") && row.contains("Personal, not Company")), "{text}");
+    // What could not be measured comes last, without a size and without a bar. It is not the smallest.
+    assert!(rows[16].contains("Old spike") && rows[16].contains("nothing running") && !rows[16].contains("GB") && !rows[16].contains('╸'), "{}", rows[16]);
+    // A number is the tab's name, not its place: every number means the tab it meant on the tiles.
+    assert_eq!(before.len(), 9);
+    for (number, name) in &before {
+        let first = name.split("  ").next().unwrap_or_default();
+        let listed = rows.iter().find(|row| row.chars().nth(2) == Some(*number)).copied().unwrap_or_default();
+        assert!(listed.chars().skip(4).collect::<String>().starts_with(first), "{number} was {first} and is {listed}");
+    }
+    let _ = list;
+    assert_eq!(goes_to(&mut view, Key::Char('7'), &board).as_deref(), Some("Api rate limits"));
+    // The cursor stays on its tab, the keys say how to get back, and m or esc leads back to the tiles.
+    let (mut view, _) = tabs_at(&board, 100, 34, &[Key::Right, Key::Char('m')]);
+    let text = view.draw(&board, 100, 34).text();
+    assert!(text.lines().any(|line| line.starts_with("▌ 2 Billing webhooks")), "{text}");
+    assert!(text.lines().last().is_some_and(|keys| keys.contains("m tiles")), "{text}");
+    for back in [Key::Char('m'), Key::Esc] {
+        let (_, tiles) = tabs_at(&board, 100, 34, &[Key::Right, Key::Char('m'), back]);
+        assert!(tiles.text().contains("Needs you  3") && !tiles.text().contains("Most memory first"), "{}", tiles.text());
+    }
+    // Arrows move down the list, g goes to the row that was drawn under the cursor, enter opens its page.
+    let (mut view, _) = tabs_at(&board, 100, 34, &[Key::Char('m'), Key::PageUp, Key::PageUp, Key::PageUp, Key::PageUp, Key::Down]);
+    assert_eq!(goes_to(&mut view, Key::Char('g'), &board).as_deref(), Some("Development server"));
+    let (_, page) = tabs_at(&board, 100, 34, &[Key::Char('m'), Key::Enter]);
+    assert!(page.text().contains("Login page copy") && page.text().contains("esc back"), "{}", page.text());
+    let (_, back) = tabs_at(&board, 100, 34, &[Key::Char('m'), Key::Enter, Key::Esc]);
+    assert!(back.text().contains("Most memory first"), "back from a page to the list it was opened from");
+    // m and g typed together: the cursor was never seen on the list, so g first says where it is.
+    let (mut view, _) = tabs_at(&board, 100, 34, &[]);
+    view.press(Key::Char('m'), &board);
+    assert_eq!(view.press(Key::Char('g'), &board), None);
+    assert!(view.draw(&board, 100, 34).text().contains("Now on Login page copy. Press g again"));
+}
+
+#[test]
+fn the_list_by_memory_fits_a_phone_and_keeps_still() {
+    let board = board();
+    let (mut view, _) = tabs_at(&board, 38, 20, &[Key::Char('m')]);
+    let text = view.draw(&board, 38, 20).text();
+    // Name, size and one word for what the agent does. The way back and the wrong account are never left out.
+    assert!(text.contains("2.4 GB  working") && text.contains("1.2 GB  needs you"), "{text}");
+    assert!(text.lines().last().is_some_and(|keys| keys.contains("m tiles")), "{text}");
+    assert!(text.contains("w 1 on the wrong account"), "{text}");
+    assert!(text.lines().all(|line| line.chars().count() <= 38), "{text}");
+    // Sizes that tremble move no row. A tab that clearly grew past another does.
+    let order = |view: &mut Grid, board: &Board| {
+        let text = view.draw(board, 100, 40).text();
+        let rows = text.lines().skip_while(|line| !line.contains("Most memory first")).skip(1).take_while(|line| !line.trim().is_empty());
+        rows.map(|row| row[4..].split("  ").next().unwrap_or_default().to_owned()).collect::<Vec<_>>()
+    };
+    let (mut view, _) = tabs_at(&board, 100, 40, &[Key::Char('m')]);
+    let first = order(&mut view, &board);
+    let trembled = with(&board, "Trip planning", |tile| tile.mb = 660);
+    assert_eq!(order(&mut view, &trembled), first, "610 and 640 MB traded places over 50 MB");
+    let grown = with(&board, "Trip planning", |tile| tile.mb = 1500);
+    let after = order(&mut view, &grown);
+    assert!(after.iter().position(|name| name == "Trip planning") < after.iter().position(|name| name == "Billing webhooks"), "{after:?}");
 }

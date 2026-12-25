@@ -59,7 +59,7 @@ fn narrow(value: u64) -> usize {
     usize::try_from(value).unwrap_or(usize::MAX)
 }
 
-fn bar(value: u64, longest: u64, cells: u64) -> String {
+pub(crate) fn bar(value: u64, longest: u64, cells: u64) -> String {
     let halves = narrow((value * cells * 2 + longest / 2) / longest.max(1)).max(1);
     "━".repeat(halves / 2) + if halves % 2 == 1 { "╸" } else { "" }
 }
