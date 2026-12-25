@@ -114,11 +114,11 @@ nothing closed that can't be resumed.
 - **The wrong account stands out.** "Personal, not Company" means somebody else is signed in
   there than the folder was set up for. Accounts show once you named them with
   `rex-agents account`.
-- **One key takes you there.** The first nine tabs carry a number: press it and the Rex app
-  goes to that tab. **`g`** does the same for the tab under the cursor, **`enter`** opens
-  everything about it. From a terminal outside Rex, the keys say "show in Rex" instead.
-- **Never the wrong tab.** When the tabs move just as you press, the key first says which tab it
-  means now.
+- **One key takes you there.** Nine tabs carry a number: press it and the Rex app goes to that
+  tab. **`g`** does the same for the tab under the cursor, **`enter`** opens everything about
+  it. From a terminal outside Rex, the keys say "show in Rex" instead.
+- **Never the wrong tab.** A tab keeps its number while its tile moves. A key that could mean
+  another tab than the one you read first says which tab it means now.
 
 It fits the screen it gets, from a wide monitor down to 38 columns, the width of a phone. What
 is above or below the screen is said in words, so nobody who waits is missed:

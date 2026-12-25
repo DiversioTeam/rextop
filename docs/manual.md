@@ -83,10 +83,10 @@ In a terminal this is a screen that follows the agents as they speak. The arrows
 tabs, `enter` opens everything about one and `q` quits. Without a terminal, or with `--json` or
 `--machine`, it prints once, which takes a few seconds.
 
-The first nine tabs on screen carry a number, and the keys at the bottom say which numbers there
-are ("1-7 go to tab"). Pressing a number takes you to that tab. `g` does the same for the tab under
-the cursor, and so does `enter` on a tab's own page, so arrows, `enter` and `enter` reach any tab
-without a letter.
+Nine tabs on screen carry a number, and the keys at the bottom say which numbers there are
+("1-7 go to tab"). Pressing a number takes you to that tab. `g` does the same for the tab under
+the cursor, also on a tab's own page. The screen says "Going to" and the name at once. `esc` or
+backspace leaves a tab's page.
 
 When rextop runs in a Rex tab, the Rex app you are looking at goes there, also into another
 session, and the keys say "go to tab". From any other terminal Rex only puts the tab in front in
@@ -95,11 +95,21 @@ rextop can't tell which one is yours.
 
 A key never reaches another tab than the one you read:
 
-- A number whose tab changed by itself in the last three seconds goes nowhere on the first press.
-  The cursor moves to the tab that has the number now, and the screen names it ("4 is now Api rate limits. Press 4 again"). The same number again goes there. Numbers that kept their
-  tab never wait.
-- When the cursor's own tab closes, the first `g` only names the tab the cursor is on now.
-- Tabs are gone to in the order you pressed, so the last key decides where you end up.
+- A tab keeps its number for as long as it is on screen, wherever its tile moves. When a tab
+  starts to ask and jumps to the top, every number still means the tab it meant.
+- The number of a tab that closed or left the screen by itself is not given to another tab for
+  half a minute. In that time it still goes to its tab if the tab is only out of sight, and says
+  "No tab has that number" if the tab closed.
+- A tab that starts to wait for you always gets a number. When all nine are taken it borrows
+  one, and that number first says which tab it means now ("9 is now Release notes. Press 9
+  again"). The same number again goes there. There is no time limit: read it as long as you like.
+- When the cursor's own tab closes, the first `g` or `enter` only names the tab the cursor is on
+  now. Moving the cursor is a new choice.
+- One tab at a time: of the keys pressed while Rex is busy, the last one decides where you end
+  up, and a key Rex could not get to within a second is dropped and said so.
+- Inside Rex a key moves only the one app the keys promised. If that app is gone or a second one
+  connected, nothing moves and the screen says so.
+- On a terminal smaller than 38 by 20 the screen is cut off, so these keys do nothing.
 
 ### `rextop brief [--machine NAME]`
 
