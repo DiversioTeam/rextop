@@ -918,7 +918,7 @@ fn an_account_that_is_not_the_expected_one_says_so_in_words() {
     let tiles = text.lines().skip(3).collect::<Vec<_>>().join("\n");
     assert!(tiles.find("Flaky test hunt") < tiles.find("Api rate limits"), "{text}");
     let small = tabs_at(&board(), 38, 20, &[]).1.text();
-    assert!(small.contains("↓ w 1 on the wrong account, 13 more"), "{small}");
+    assert!(small.contains("↓ 14 more · w 1 on the wrong account"), "{small}");
     let middle = tabs_at(&board(), 60, 20, &[]).1.text();
     // With groups named too, they add up to everything hidden: the wrong account is among them, not on top.
     assert!(middle.contains("↓ w 1 on the wrong account · 2 finished, 3 working, 9 more"), "{middle}");
@@ -1651,11 +1651,13 @@ fn one_key_picks_the_tab_on_the_wrong_account() {
         // The key is said where the wrong account is said: on the line that counts what is out of sight.
         let hidden = before.text().lines().any(|line| line.contains("on the wrong account") && (line.contains('↓') || line.contains('↑')));
         if hidden {
-            assert!(before.text().contains("↓ w 1 on the wrong account"), "{width}x{height}\n{}", before.text());
+            assert!(before.text().lines().any(|line| line.contains('↓') && line.contains("w 1 on the wrong account")), "{width}x{height}\n{}", before.text());
         }
     }
-    // With room for it, the keys at the bottom name it too. Without a wrong account they don't.
-    assert!(view_keys(&board, 100, 34).contains("w wrong account"));
+    // On screen the tile says it in words and has a number, so the keys at the bottom keep to six and say each
+    // plainly. The key is named on the line that says a wrong account is out of sight.
+    let keys = view_keys(&board, 100, 34);
+    assert!(keys.contains("arrows pick") && keys.contains("enter details   m memory   q quit") && !keys.contains("wrong account"), "{keys}");
     let fine = Board { tiles: board.tiles.as_ref().map(|tiles| tiles.iter().filter(|tile| !tile.wrong()).cloned().collect()), ..board };
     assert!(!view_keys(&fine, 100, 34).contains("wrong account"));
     let (mut view, _) = tabs_at(&fine, 80, 24, &[]);
@@ -1831,10 +1833,10 @@ fn feedback_gives_the_line_back_to_what_it_covered() {
     let board = board();
     // With an empty row under the tiles, feedback has a line of its own and covers nothing.
     let (mut view, before) = tabs_at(&board, 38, 20, &[]);
-    assert!(before.text().contains("↓ w 1 on the wrong account, 13 more"));
+    assert!(before.text().contains("↓ 14 more · w 1 on the wrong account"));
     view.press(Key::Char('9'), &board);
     let told = view.draw(&board, 38, 20).text();
-    assert!(told.contains("No 9 here") && told.contains("↓ w 1 on the wrong account, 13 more"), "{told}");
+    assert!(told.contains("No 9 here") && told.contains("↓ 14 more · w 1 on the wrong account"), "{told}");
     // Without one, it covers the line that counts what is out of sight, and gives it back after six seconds.
     let (mut view, before) = tabs_at(&board, 44, 40, &[]);
     assert!(before.text().contains("↓ 5 quiet, 4 other"), "{}", before.text());
@@ -2083,7 +2085,15 @@ fn a_key_acts_only_on_a_screen_that_was_there_when_it_was_typed() {
                 send.send(News::Facts).expect("open");
                 thread::sleep(Duration::from_millis(150));
             }
-            arrive.into_iter().for_each(|news| send.send(news).expect("open"));
+            // `News::Facts` among them stands for a moment in which the screen is drawn.
+            for news in arrive {
+                let pause = matches!(news, News::Facts);
+                send.send(news).expect("open");
+                if pause {
+                    // Long enough for a drawing also when every core of the machine is busy with other tests.
+                    thread::sleep(Duration::from_millis(600));
+                }
+            }
             thread::sleep(Duration::from_millis(300));
         });
         let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("terminal");
@@ -2112,6 +2122,16 @@ fn a_key_acts_only_on_a_screen_that_was_there_when_it_was_typed() {
     // The same key typed after that drawing goes.
     let (asked, text) = asked_with(Some(closed), vec![News::Key(Key::Char('2'), Instant::now() + Duration::from_millis(500))]);
     assert_eq!(asked, 1, "{text}");
+    // Enter opened a tab's page and it was drawn. Esc left it, and a number came with the esc: the page was still
+    // what the person saw, and a number does nothing there. Nothing goes.
+    let soon = Instant::now() + Duration::from_millis(1200);
+    let (went, text) = went_with(None, vec![News::Key(Key::Enter, soon), News::Facts, News::Key(Key::Esc, soon), News::Key(Key::Char('2'), soon)]);
+    assert_eq!(went, Vec::<String>::new(), "{text}");
+    assert!(text.contains("Screen changed. Press that key again"), "{text}");
+    // A new size and a number, then g on the screen that came of it: the dropped number moved no cursor.
+    let later = Instant::now() + Duration::from_millis(900);
+    let (went, text) = went_with(None, vec![News::Resized, News::Key(Key::Char('2'), Instant::now()), News::Key(Key::Char('g'), later)]);
+    assert!(went.is_empty() || went == ["Login page copy"], "{went:?}\n{text}");
     // The plain case goes.
     let (asked, text) = asked_after(vec![News::Key(Key::Char('2'), Instant::now() + Duration::from_millis(300))]);
     assert_eq!(asked, 1, "{text}");
@@ -2152,7 +2172,7 @@ fn a_size_says_what_it_is_a_part_of() {
     }
     // The tab that holds the most is named on the first line, with the number that goes to it.
     let wide = tabs_at(&board, 100, 34, &[]).1;
-    assert!(wide.text().lines().nth(1).is_some_and(|top| top.ends_with("largest 7 Api rate limits 2.4 GB")), "{}", wide.text());
+    assert!(wide.text().lines().nth(1).is_some_and(|top| top.ends_with("largest: 7 Api rate limits 2.4 GB")), "{}", wide.text());
     assert_eq!(number_of(&wide, "Api rate limits"), Some('7'));
     for group in ["Needs you  3 · 2.3 GB", "Finished  2 · 0.7 GB", "Working  3 · 4.4 GB", "Quiet  5 · 3.1 GB", "Other tabs  4 · 2.3 GB"] {
         assert!(wide.text().contains(group), "{group}\n{}", wide.text());
@@ -2220,17 +2240,17 @@ fn processor_use_is_said_as_a_part_of_the_machine_and_only_when_it_is_news() {
     assert!(none.contains("Old spike") && !none.contains("Processor"), "{none}");
     // The list says what all tabs take together, and the account never hides what one tab takes.
     let list = tabs_at(&board, 100, 34, &[Key::Char('m')]).1.text();
-    assert!(list.contains("Most memory first   processor 2.9 of 16 cores, most in 7 Api rate limits"), "{list}");
+    assert!(list.contains("Most memory first   processor 2.9 of 16 cores, most: 7 Api rate limits"), "{list}");
     // The busiest tab is not the largest one here, and its number is the one its row has.
     let other = with(&board, "Flaky test hunt", |tile| tile.cpu = 600);
     let (mut view, _) = tabs_at(&other, 100, 34, &[Key::Char('m')]);
     let text = view.draw(&other, 100, 34).text();
-    assert!(text.contains("processor 8.0 of 16 cores, most in 6 Flaky test hunt"), "{text}");
+    assert!(text.contains("processor 8.0 of 16 cores, most: 6 Flaky test hunt"), "{text}");
     assert_eq!(goes_to(&mut view, Key::Char('6'), &other).as_deref(), Some("Flaky test hunt"));
     // Nobody is named for less than half a core.
     let mild = with(&with(&board, "Api rate limits", |tile| tile.cpu = 40), "Flaky test hunt", |tile| tile.cpu = 30);
     let text = tabs_at(&mild, 100, 34, &[Key::Char('m')]).1.text();
-    assert!(text.contains("processor 0.9 of 16 cores") && !text.contains("most in"), "{text}");
+    assert!(text.contains("processor 0.9 of 16 cores") && !text.contains("most:"), "{text}");
     let roomy = tabs_at(&board, 130, 34, &[Key::Char('m')]).1.text();
     assert!(roomy.contains("working for 6m · Personal, not Company · 1.0 of 16 cores"), "{roomy}");
     let calm = Board {
@@ -2497,4 +2517,198 @@ fn the_key_for_the_list_is_named_on_a_group_too() {
         assert!(end.iter().any(|line| line.contains("m memory") || line.contains("m largest")), "{width}x{height}\n{text}");
         assert!(text.lines().all(|line| line.chars().count() <= width), "{width}x{height}\n{text}");
     }
+}
+
+#[test]
+fn a_dropped_key_leaves_no_question_that_was_not_its_own() {
+    let board = board();
+    let (mut view, _) = tabs_at(&board, 100, 34, &[]);
+    view.press(Key::Char('m'), &board);
+    assert_eq!(view.press(Key::Char('g'), &board), None);
+    assert!(view.draw(&board, 100, 34).text().contains("Press g again"));
+    // A number was typed at another screen and is dropped. The screen says so, not "press g".
+    view.dropped(Key::Char('2'));
+    let text = view.draw(&board, 100, 34).text();
+    assert!(text.contains("Screen changed. Press that key again") && !text.contains("Press g again"), "{text}");
+    // The same key that was asked back keeps its question: pressing it again is what both say.
+    view.press(Key::Char('m'), &board);
+    view.press(Key::Char('m'), &board);
+    view.press(Key::Char('g'), &board);
+    view.draw(&board, 100, 34);
+    view.dropped(Key::Char('g'));
+    assert!(view.draw(&board, 100, 34).text().contains("Press g again"));
+    // On a tab's page a number does nothing, so nobody is told to press it again.
+    let (mut view, _) = tabs_at(&board, 100, 34, &[Key::Enter]);
+    view.dropped(Key::Char('3'));
+    assert!(!view.draw(&board, 100, 34).text().contains("Press that key again"));
+    view.dropped(Key::Char('g'));
+    assert!(view.draw(&board, 100, 34).text().contains("Press that key again"));
+}
+
+#[test]
+fn a_question_counts_time_from_when_keys_were_typed() {
+    let board = board();
+    let ask = |view: &mut Grid| {
+        view.press(Key::Char('m'), &board);
+        assert_eq!(view.press(Key::Char('g'), &board), None);
+        view.draw(&board, 100, 34);
+    };
+    // The question has been on screen for a second. A key that was typed half a second in, and reached only now
+    // because a drawing was slow, was typed before anybody could have read it.
+    let (mut view, _) = tabs_at(&board, 100, 34, &[]);
+    ask(&mut view);
+    view.later(Duration::from_secs(1));
+    let early = Instant::now().checked_sub(Duration::from_millis(500)).expect("half a second ago");
+    assert_eq!(view.press_at(Key::Char('g'), &board, early), None, "typed 0.5 s after the question appeared");
+    // A held key: each repeat was typed a tenth of a second after the last, however late they are handled.
+    let (mut view, _) = tabs_at(&board, 100, 34, &[]);
+    ask(&mut view);
+    view.later(Duration::from_secs(2));
+    let first = Instant::now().checked_sub(Duration::from_millis(400)).expect("a moment ago");
+    assert_eq!(view.press_at(Key::Char('2'), &board, first).map(|_| ()), Some(()), "another key takes the question back and goes");
+    let (mut view, _) = tabs_at(&board, 100, 34, &[]);
+    ask(&mut view);
+    view.later(Duration::from_secs(2));
+    // Typed long after the question appeared, and apart from the press that asked: an answer.
+    assert!(view.press_at(Key::Char('g'), &board, Instant::now()).is_some());
+}
+
+#[test]
+fn a_question_is_still_owed_after_a_key_while_rex_was_silent() {
+    let board = board();
+    let (mut view, _) = tabs_at(&board, 100, 34, &[]);
+    view.press(Key::Char('m'), &board);
+    assert_eq!(view.press(Key::Char('g'), &board), None);
+    view.draw(&board, 100, 34);
+    let silent = Board { tiles: None, ..board.clone() };
+    view.draw(&silent, 100, 34);
+    // Somebody presses g at the screen that says Rex isn't answering. Nothing moves, and nothing is forgotten.
+    assert_eq!(view.press(Key::Char('g'), &silent), None);
+    assert_eq!(view.press(Key::Down, &silent), None);
+    let text = view.draw(&board, 100, 34).text();
+    assert!(text.contains("Now on Api rate limits. Press g again"), "{text}");
+    // And g right away is still too early to be an answer.
+    assert_eq!(view.press(Key::Char('g'), &board), None);
+}
+
+#[test]
+fn one_answer_without_tabs_changes_no_number() {
+    let board = board();
+    let (mut view, tiles) = tabs_at(&board, 100, 34, &[]);
+    let before = numbers(&tiles);
+    let none = Board { tiles: Some(vec![]), ..board.clone() };
+    assert!(view.draw(&none, 100, 34).text().contains("No tabs are open in Rex"));
+    // The screen without tabs showed no cursor: g on the tabs that come back first says where it is.
+    assert_eq!(view.press(Key::Char('g'), &board), None);
+    let back = view.draw(&board, 100, 34);
+    assert_eq!(numbers(&back), before);
+    assert!(back.text().contains("Press g again"), "{}", back.text());
+    // A number goes at once: no number changed hands.
+    let (mut view, _) = tabs_at(&board, 100, 34, &[]);
+    view.draw(&none, 100, 34);
+    view.draw(&board, 100, 34);
+    assert_eq!(goes_to(&mut view, Key::Char('2'), &board).as_deref(), Some("Billing webhooks"));
+}
+
+#[test]
+fn the_first_row_of_the_list_is_the_tab_the_first_line_names() {
+    let board = board();
+    let (mut view, _) = tabs_at(&board, 100, 34, &[Key::Char('m')]);
+    view.draw(&board, 100, 34);
+    // While the list is open another tab grows to hold as much, and then a little more.
+    for mb in [2400, 2500] {
+        let grown = with(&board, "Development server", |tile| tile.mb = mb);
+        let text = view.draw(&grown, 100, 34).text();
+        let named = if mb == 2400 { "Api rate limits" } else { "Development server" };
+        let first = text.lines().skip_while(|line| !line.contains("Most memory first")).nth(1).expect("a row");
+        assert!(first.contains(named), "{mb}: {first}");
+        let tiles = tabs_at(&grown, 100, 34, &[]).1.text();
+        assert!(tiles.lines().nth(1).is_some_and(|top| top.contains(&format!("{named} 2."))), "{mb}: {tiles}");
+    }
+}
+
+#[test]
+fn the_list_keeps_a_processor_figure_however_narrow() {
+    let board = board();
+    // A machine with many cores: the long words don't fit at 38 columns, the figure still does.
+    let big = Board { cores: 128, ..with(&board, "Api rate limits", |tile| tile.cpu = 1280) };
+    let text = tabs_at(&big, 38, 30, &[Key::Char('m')]).1.text();
+    assert!(text.contains("Most memory first   13.9 cores"), "{text}");
+    let idle = Board {
+        tiles: board.tiles.clone().map(|mut tiles| {
+            tiles.iter_mut().for_each(|tile| tile.cpu = 0);
+            tiles
+        }),
+        ..board.clone()
+    };
+    let text = tabs_at(&idle, 38, 30, &[Key::Char('m')]).1.text();
+    assert!(text.contains("Most memory first   almost idle"), "{text}");
+    // Where a row can say only one word about a wrong account, the line above the keys says the rest.
+    let middle = tabs_at(&board, 64, 34, &[Key::Char('m')]).1.text();
+    assert!(middle.lines().any(|row| row.contains("Flaky test hunt") && row.trim_end().ends_with("wrong account")), "{middle}");
+    assert!(!middle.contains("w 1 on the wrong account"), "the row says it, so the line doesn't\n{middle}");
+    // At phone width the state column has ten letters: enough to say whose row it is.
+    let phone = tabs_at(&board, 44, 40, &[Key::Char('m')]).1.text();
+    assert!(phone.lines().any(|row| row.contains("Flaky test hunt") && row.trim_end().ends_with("wrong acct")), "{phone}");
+    // Somebody who waits keeps that word, and then the line above the keys says the rest.
+    let asks = with(&board, "Flaky test hunt", |tile| tile.workers[0].doing = crate::Doing::Asks);
+    let waiting = tabs_at(&asks, 64, 34, &[Key::Char('m')]).1.text();
+    assert!(waiting.lines().any(|row| row.contains("Flaky test hunt") && row.trim_end().ends_with("needs you · wrong")), "{waiting}");
+    assert!(waiting.contains("w 1 on the wrong account"), "{waiting}");
+}
+
+#[test]
+fn the_keys_promise_only_numbers_that_can_be_read() {
+    let board = board();
+    // The list gave numbers to rows the tiles don't show. Back on the tiles, the keys name those that are there.
+    for (width, height) in [(80, 24), (38, 20), (100, 34), (44, 40)] {
+        let (_, tiles) = tabs_at(&board, width, height, &[Key::Char('m'), Key::Down, Key::Down, Key::Char('m')]);
+        let mut on_screen: Vec<char> = numbers(&tiles).into_iter().map(|(number, _)| number).collect();
+        on_screen.sort_unstable();
+        let keys = tiles.text().lines().last().expect("the keys").trim().to_owned();
+        let said: String = keys.split("   ").next().expect("the numbers").chars().take_while(|c| c.is_ascii_digit() || " -".contains(*c)).collect();
+        let mut promised: Vec<char> = vec![];
+        for run in said.split_whitespace() {
+            match run.split_once('-') {
+                Some((low, high)) => promised.extend(low.chars().next().expect("a number")..=high.chars().next().expect("a number")),
+                None => promised.extend(run.chars()),
+            }
+        }
+        assert_eq!(promised, on_screen, "{width}x{height}: {keys}\n{}", tiles.text());
+        assert!(keys.ends_with("q quit"), "{width}x{height}: {keys}");
+    }
+}
+
+#[test]
+fn a_tab_without_a_number_says_how_to_get_into_it() {
+    let board = board();
+    // On a phone the keys have no room for g. With the cursor on a tab that has no number, a line says it.
+    let (mut view, list) = tabs_at(&board, 44, 40, &[Key::Char('m'), Key::Down, Key::Down]);
+    let text = list.text();
+    assert!(text.lines().any(|line| line.starts_with("▌   Payments refactor")), "{text}");
+    assert!(text.contains("g goes to Payments refactor"), "{text}");
+    assert_eq!(goes_to(&mut view, Key::Char('g'), &board).as_deref(), Some("Payments refactor"));
+    // Back on the tiles the cursor is still on that tab, which has no number there either.
+    let (_, tiles) = tabs_at(&board, 44, 40, &[Key::Char('m'), Key::Down, Key::Down, Key::Char('m')]);
+    assert!(tiles.text().contains("g goes to Payments refactor"), "{}", tiles.text());
+    // A tab with a number needs no such line: its number is the way in.
+    let (_, first) = tabs_at(&board, 44, 40, &[Key::Down]);
+    assert!(!first.text().contains("g goes to"), "{}", first.text());
+    // What is said under the list is never read as one more row: an empty line stands between.
+    for (width, height) in [(80, 24), (38, 20), (44, 24)] {
+        let text = tabs_at(&board, width, height, &[Key::Char('m')]).1.text();
+        let lines: Vec<&str> = text.lines().collect();
+        let said = lines.iter().position(|line| line.contains("g goes to Api rate limits")).expect("the line");
+        assert!(lines[said - 1].trim().is_empty(), "{width}x{height}\n{text}");
+    }
+    // In the list, w says which account, where the row has no room to.
+    let (_, picked) = tabs_at(&board, 38, 30, &[Key::Char('m'), Key::Char('w')]);
+    assert!(picked.text().contains("Personal, not Company: g goes"), "{}", picked.text());
+    let roomy = tabs_at(&board, 44, 40, &[Key::Char('m'), Key::Char('w')]).1.text();
+    assert!(roomy.contains("Personal, not Company. g goes there"), "{roomy}");
+    // The way back and the way out are named on the narrowest list too, from any terminal.
+    assert!(picked.text().lines().last().is_some_and(|keys| keys.contains("m tiles") && keys.trim_end().ends_with("q quit")), "{}", picked.text());
+    // What is out of sight says how many first, so "more" is not read as more of the same.
+    let small = tabs_at(&board, 38, 20, &[]).1.text();
+    assert!(small.contains("↓ 14 more · w 1 on the wrong account"), "{small}");
 }

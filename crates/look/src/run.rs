@@ -84,6 +84,14 @@ pub(crate) trait Shown: PartialEq + Send + 'static {
     fn heads_for_a_tab(_key: Key) -> bool {
         false
     }
+    /// A key for a tab was not pressed, because it was typed at another screen. What the screen says about it.
+    fn dropped(view: &mut Self::View, _key: Key) {
+        Self::say(view, crate::words!(Fact, "Screen changed. Press that key again"));
+    }
+    /// The same as `press`, for a key with the time it was typed: how long a question was read counts from there.
+    fn press_at(&self, view: &mut Self::View, key: Key, _typed: Instant) -> Option<Ask> {
+        self.press(view, key)
+    }
     fn due(_view: &Self::View) -> Option<Duration> {
         None
     }
@@ -160,6 +168,14 @@ impl Shown for Board {
 
     fn heads_for_a_tab(key: Key) -> bool {
         matches!(key, Key::Char('1'..='9' | 'g'))
+    }
+
+    fn dropped(view: &mut Grid, key: Key) {
+        view.dropped(key);
+    }
+
+    fn press_at(&self, view: &mut Grid, key: Key, typed: Instant) -> Option<Ask> {
+        view.press_at(key, self, typed)
     }
 
     fn say(view: &mut Grid, note: Fact) {
@@ -310,10 +326,11 @@ where
     // When the screen was last drawn, and whether that drawing changed what a key does. And whether the terminal
     // changed its size since, which changes everything on it.
     let (mut shown, mut resized) = ((Instant::now(), false), false);
+    // What keys meant on the screen as it was last drawn.
+    let mut drawn = String::new();
     loop {
         let view = views.entry(on(facts.as_deref())).or_default();
         if dirty {
-            let before = S::meaning(view);
             around(true)?;
             terminal
                 .draw(|frame| {
@@ -325,7 +342,11 @@ where
             around(false)?;
             draws += 1;
             dirty = false;
-            shown = (Instant::now(), resized || S::meaning(view) != before);
+            // Against the last finished drawing: a key handled since may itself have changed what keys mean, as
+            // leaving a tab's page does, and a key typed before this drawing was typed at the screen before it.
+            let meaning = S::meaning(view);
+            shown = (Instant::now(), resized || meaning != drawn);
+            drawn = meaning;
             resized = false;
         }
         // Feedback leaves on time, also when nothing else happens.
@@ -353,14 +374,17 @@ where
                 News::Key(pressed, typed) => {
                     (last_key, dirty) = (Instant::now(), true);
                     // Typed before the screen it would act on was there, or so long ago that the owner has moved on.
-                    let unread = typed.elapsed() > STALE || (typed < shown.0 && shown.1);
+                    // Or an earlier key in this batch already changed what keys mean, as leaving a tab's page does,
+                    // and that screen was not drawn yet.
+                    let undrawn = S::meaning(view) != drawn;
+                    let unread = typed.elapsed() > STALE || (typed < shown.0 && shown.1) || undrawn;
                     if unread && S::heads_for_a_tab(pressed) {
                         // Not pressed at all: a number moves the cursor, and the next g would go by it.
-                        S::say(view, crate::words!(Fact, "Screen changed. Press that key again"));
+                        S::dropped(view, pressed);
                         continue;
                     }
                     let ask = match &facts {
-                        Some(facts) => facts.press(view, pressed),
+                        Some(facts) => facts.press_at(view, pressed, typed),
                         None => (pressed == Key::Char('q')).then_some(Ask::Quit),
                     };
                     match ask {
@@ -582,6 +606,16 @@ mod tests {
         assert_eq!(asked_for(&[1, 2], Duration::from_millis(150)), ["Went to 1", "Went to 2"]);
         // Of the keys pressed while Rex was busy with the first, only the last one counts.
         assert_eq!(asked_for(&[1, 2, 3], Duration::from_millis(150)), ["Went to 1", "Went to 3"]);
+    }
+
+    #[test]
+    fn every_way_to_a_tab_waits_its_turn() {
+        use crate::facts::Id;
+        // Also the main screen's own: two of them side by side could finish either way round.
+        for ask in [Ask::ShowTab(Id(1)), Ask::GoIn(Id(1), 1), Ask::GoToTab(Id(1))] {
+            assert!(ask.goes(), "{ask:?}");
+        }
+        assert!(!Ask::NextMachine.goes());
     }
 
     #[test]

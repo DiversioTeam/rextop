@@ -177,7 +177,7 @@ impl Ask {
     /// What comes next is about another machine.
     /// Whether it takes the owner to a tab.
     pub(crate) const fn goes(&self) -> bool {
-        matches!(self, Self::ShowTab(_) | Self::GoIn(..))
+        matches!(self, Self::ShowTab(_) | Self::GoIn(..) | Self::GoToTab(_))
     }
 
     pub(crate) const fn switches(&self) -> bool {
