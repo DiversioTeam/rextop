@@ -518,6 +518,16 @@ mod tests {
     }
 
     #[test]
+    fn the_letters_beside_the_arrows_move_too() {
+        // On the tabs, where the arrows move in four directions. A phone's keyboard may have no arrows.
+        for (letter, arrow) in [('h', Key::Left), ('j', Key::Down), ('k', Key::Up), ('l', Key::Right)] {
+            assert_eq!(key(KeyCode::Char(letter), false, true), Some(arrow), "{letter}");
+        }
+        assert_eq!(key(KeyCode::Backspace, false, true), Some(Key::Esc));
+        assert_eq!(key(KeyCode::Char('c'), true, true), Some(Key::Char('q')));
+    }
+
+    #[test]
     fn a_key_from_before_rex_was_slow_is_dropped() {
         // By the time Rex is done with the first tab, the owner is in it. The second key must not pull them out.
         assert_eq!(asked_for(&[1, 2], Duration::from_millis(1200)), ["Went to 1", "Rex was slow, so that key was dropped"]);

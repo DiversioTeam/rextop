@@ -87,7 +87,7 @@ Nine tabs on screen carry a number, and the keys at the bottom say which numbers
 ("1-7 go to tab"). Pressing a number takes you to that tab. `g` does the same for the tab under
 the cursor, also on a tab's own page. The screen says "Going to" and the name at once. `esc` or
 backspace leaves a tab's page. `w` puts the cursor on the next tab whose agent is on the wrong
-account, also when it is out of sight or in a closed group. It only picks: `g` goes.
+account, also when it is out of sight or in a closed group. It only picks: `g` goes. `h`, `j`, `k` and `l` move like the arrows, for keyboards without them.
 
 When rextop runs in a Rex tab, the Rex app you are looking at goes there, also into another
 session, and the keys say "go to tab". From any other terminal Rex only puts the tab in front in
