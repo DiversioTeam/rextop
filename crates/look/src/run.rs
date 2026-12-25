@@ -188,7 +188,8 @@ const fn key(code: KeyCode, control: bool, arrows: bool) -> Option<Key> {
         KeyCode::PageDown => Key::PageDown,
         KeyCode::Char(' ') => Key::Space,
         KeyCode::Enter => Key::Enter,
-        KeyCode::Esc => Key::Esc,
+        // A phone's keyboard often has no esc.
+        KeyCode::Esc | KeyCode::Backspace => Key::Esc,
         KeyCode::Tab | KeyCode::Right => Key::Next,
         KeyCode::BackTab | KeyCode::Left => Key::Previous,
         KeyCode::Char(c) => Key::Char(c),
@@ -387,6 +388,9 @@ pub fn watch(
     show(pause, bell, collect, answer)
 }
 
+/// How old a key for a tab may be when Rex gets to it.
+const STALE: Duration = Duration::from_secs(1);
+
 /// Answers what the owner asked for, and sends each answer back as news.
 fn serve(asked: Receiver<(Ask, Name)>, answer: impl Fn(Ask, Name) -> Option<Reply> + Send + Sync + 'static, send: &Sender<News>, hurry: &Sender<()>) {
     fn reply(ask: Ask, machine: Name, answer: &dyn Fn(Ask, Name) -> Option<Reply>, send: &Sender<News>, hurry: &Sender<()>) -> bool {
@@ -397,20 +401,32 @@ fn serve(asked: Receiver<(Ask, Name)>, answer: impl Fn(Ask, Name) -> Option<Repl
         }
     }
     let answer = Arc::new(answer);
-    // Going to a tab happens in the order it was asked for. Side by side, two quick keys could finish either way
-    // round, and the owner would end up in the tab they pressed first.
-    let (lane, in_turn) = channel::<(Ask, Name)>();
+    // Going to a tab happens one at a time. Side by side, two quick keys could finish either way round.
+    let (lane, in_turn) = channel::<(Ask, Name, Instant)>();
     {
         let (answer, send, hurry) = (Arc::clone(&answer), send.clone(), hurry.clone());
         thread::spawn(move || {
-            for (ask, machine) in in_turn {
+            while let Ok(mut next) = in_turn.recv() {
+                // Of the keys pressed while Rex was busy, the last one says where the owner wants to be.
+                while let Ok(later) = in_turn.try_recv() {
+                    next = later;
+                }
+                let (ask, machine, since) = next;
+                // A key from before Rex was slow must not pull the owner out of the tab they have reached meanwhile.
+                if since.elapsed() > STALE {
+                    let note = crate::words!(Fact, "Rex was slow, so that key was dropped");
+                    if send.send(News::Answer(Reply { note, copy: None }, false)).is_err() {
+                        return;
+                    }
+                    continue;
+                }
                 reply(ask, machine, &*answer, &send, &hurry);
             }
         });
     }
     for (ask, machine) in asked {
         if ask.goes() {
-            if lane.send((ask, machine)).is_err() {
+            if lane.send((ask, machine, Instant::now())).is_err() {
                 return;
             }
             continue;
@@ -465,31 +481,46 @@ mod tests {
         if let State::Seen { memory, .. } = facts.machine.others[0].state { memory.minutes_old } else { 0 }
     }
 
-    #[test]
-    fn the_last_tab_asked_for_is_where_rex_ends_up() {
+    /// Sends these tabs to `serve` at once and returns what came back. Rex takes `slow` for tab 1.
+    fn asked_for(tabs: &[u64], slow: Duration) -> Vec<String> {
         use crate::facts::Id;
         let (asks, asked) = channel();
         let (send, news) = channel();
         let (hurry, _hurried) = channel();
-        // Rex is slow for the first tab and quick for the second.
-        let answer = |ask: Ask, _: Name| {
-            if ask == Ask::ShowTab(Id(1)) {
-                thread::sleep(Duration::from_millis(150));
-            }
+        let answer = move |ask: Ask, _: Name| {
             let Ask::ShowTab(Id(id)) = ask else { return None };
+            if id == 1 {
+                thread::sleep(slow);
+            }
             Some(Reply { note: crate::words!(Fact, "Went to {}", id), copy: None })
         };
         thread::spawn(move || serve(asked, answer, &send, &hurry));
-        for id in [1, 2] {
-            asks.send((Ask::ShowTab(Id(id)), crate::words!(Name, "atlas"))).expect("sent");
+        for (at, id) in tabs.iter().enumerate() {
+            asks.send((Ask::ShowTab(Id(*id)), crate::words!(Name, "atlas"))).expect("sent");
+            // The first is with Rex by the time the others are pressed.
+            if at == 0 {
+                thread::sleep(Duration::from_millis(60));
+            }
         }
-        let order: Vec<String> = (0..2)
-            .map(|_| match news.recv_timeout(Duration::from_secs(5)) {
-                Ok(News::Answer(reply, _)) => reply.note.as_str().to_owned(),
-                _ => panic!("no answer"),
-            })
-            .collect();
-        assert_eq!(order, ["Went to 1", "Went to 2"]);
+        let mut back = vec![];
+        while let Ok(News::Answer(reply, _)) = news.recv_timeout(slow + Duration::from_millis(600)) {
+            back.push(reply.note.as_str().to_owned());
+        }
+        back
+    }
+
+    #[test]
+    fn the_last_tab_asked_for_is_where_rex_ends_up() {
+        // One at a time, in the order pressed.
+        assert_eq!(asked_for(&[1, 2], Duration::from_millis(150)), ["Went to 1", "Went to 2"]);
+        // Of the keys pressed while Rex was busy with the first, only the last one counts.
+        assert_eq!(asked_for(&[1, 2, 3], Duration::from_millis(150)), ["Went to 1", "Went to 3"]);
+    }
+
+    #[test]
+    fn a_key_from_before_rex_was_slow_is_dropped() {
+        // By the time Rex is done with the first tab, the owner is in it. The second key must not pull them out.
+        assert_eq!(asked_for(&[1, 2], Duration::from_millis(1200)), ["Went to 1", "Rex was slow, so that key was dropped"]);
     }
 
     #[test]
