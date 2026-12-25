@@ -370,7 +370,7 @@ impl Latest {
                     // The owner is in that tab now, and reads this on the way back.
                     Some((place, true)) => (say(words!(Fact, "You went to that tab")), Some(place)),
                     // From another terminal Rex only puts the tab in front in its session. It can't know which app is yours.
-                    Some((place, false)) => (say(words!(Fact, "In front in Rex on {} now. Inside Rex, this key takes you there", here)), Some(place)),
+                    Some((place, false)) => (say(words!(Fact, "In front in Rex on {}. Inside Rex this key takes you there", here)), Some(place)),
                     None => (say(words!(Fact, "Rex could not show that tab on {}", here)), None),
                 }
             }

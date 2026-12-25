@@ -96,8 +96,7 @@ rextop can't tell which one is yours.
 A key never reaches another tab than the one you read:
 
 - A number whose tab changed by itself in the last three seconds goes nowhere on the first press.
-  The cursor moves to the tab that has the number now, and the screen names it ("The tabs moved.
-  Press 4 again for Api rate limits"). The same number again goes there. Numbers that kept their
+  The cursor moves to the tab that has the number now, and the screen names it ("4 is now Api rate limits. Press 4 again"). The same number again goes there. Numbers that kept their
   tab never wait.
 - When the cursor's own tab closes, the first `g` only names the tab the cursor is on now.
 - Tabs are gone to in the order you pressed, so the last key decides where you end up.

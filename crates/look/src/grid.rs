@@ -490,6 +490,11 @@ impl Grid {
         self.say(crate::words!(Fact, "That tab is gone"));
     }
 
+    /// A tab's name for a sentence that has `rest` more characters. The name is what must survive on a narrow screen.
+    fn named(&self, tile: &Tile, rest: usize) -> String {
+        cut(tile.name.as_str(), self.size.0.saturating_sub(4 + rest).max(8))
+    }
+
     /// Shows one line of feedback until the next key.
     pub(crate) fn say(&mut self, note: Fact) {
         self.note = Some(note);
@@ -568,7 +573,7 @@ impl Grid {
             Key::Char('g') => match self.picked(board) {
                 // A key meant for a tab that just closed must not reach the one that took its place.
                 Some(tile) if self.fell.take().is_some_and(|since| since.elapsed() < GUARD) => {
-                    self.say(crate::words!(Fact, "That tab closed. Press g again for {}", cut(tile.name.as_str(), 30)));
+                    self.say(crate::words!(Fact, "That tab closed. This is {}. Press g again", self.named(tile, 41)));
                 }
                 Some(tile) => return Some(Ask::ShowTab(tile.id)),
                 None => self.say(crate::words!(Fact, "Pick a tab first")),
@@ -581,7 +586,7 @@ impl Grid {
                     // The number was read before its tab changed. The first press only shows which tab has it now.
                     Some(tile) if asked != Some((at, tile.id)) && self.moved[at].is_some_and(|since| since.elapsed() < GUARD) => {
                         (self.spot, self.asked) = (Some(Spot::Tile(tile.id)), Some((at, tile.id)));
-                        self.say(crate::words!(Fact, "The tabs moved. Press {} again for {}", number, cut(tile.name.as_str(), 30)));
+                        self.say(crate::words!(Fact, "{} is now {}. Press {} again", number, self.named(tile, 24), number));
                     }
                     Some(tile) => {
                         (self.spot, self.moved[at]) = (Some(Spot::Tile(tile.id)), None);

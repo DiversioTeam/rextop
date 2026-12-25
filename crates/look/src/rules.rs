@@ -1138,7 +1138,18 @@ fn a_number_read_before_its_tab_changed_only_shows_what_it_means_now() {
     // The 4 that was read was "Docs cleanup". The first press goes nowhere, moves the cursor and names the tab.
     assert_eq!(view.press(Key::Char('4'), &now), None);
     let told = view.draw(&now, 80, 24).text();
-    assert!(told.contains("The tabs moved. Press 4 again for Api rate limits"), "{told}");
+    assert!(told.contains("4 is now Api rate limits. Press 4 again"), "{told}");
+    // On the narrowest screen the sentence still fits, with as much of the name as there is room for.
+    let (mut small, _) = tabs_at(&before, 38, 20, &[]);
+    let gone = Board::new(
+        before.name.clone(),
+        before.memory,
+        before.tiles.clone().map(|tiles| tiles.into_iter().filter(|tile| tile.name.as_str() != "Login page copy").collect()),
+    );
+    small.draw(&gone, 38, 20);
+    assert_eq!(small.press(Key::Char('2'), &gone), None);
+    let told = small.draw(&gone, 38, 20).text();
+    assert!(told.contains("2 is now Search re…. Press 2 again"), "{told}");
     // The same number again is an answer to that, so it goes at once.
     let Some(crate::Ask::ShowTab(new)) = view.press(Key::Char('4'), &now) else { panic!("the second 4 goes") };
     assert_ne!(new, old);
@@ -1175,7 +1186,7 @@ fn a_key_for_a_tab_that_closed_goes_nowhere() {
     view.draw(&now, 80, 24);
     assert_eq!(view.press(Key::Char('g'), &now), None, "the g was for the tab that closed");
     let told = view.draw(&now, 80, 24).text();
-    assert!(told.contains("That tab closed. Press g again for Login page copy"), "{told}");
+    assert!(told.contains("That tab closed. This is Login page copy. Press g again"), "{told}");
     let Some(crate::Ask::ShowTab(id)) = view.press(Key::Char('g'), &now) else { panic!("the second g goes") };
     assert_eq!(now.name_of(id), Some("Login page copy"));
     // The same when the key arrives before the screen was drawn again.
