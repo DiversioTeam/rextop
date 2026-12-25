@@ -51,6 +51,7 @@ every other one doing? It has its own rules on top of the ones above.
 | Nine tabs on screen carry a number, and that key goes to that tab. The keys name the numbers that are there, before anything else, and say how to reach the other tabs | Tests: every number at 12 sizes; the keys at 12 sizes |
 | A tab keeps its number wherever its tile moves. The number of a tab that left by itself rests for half a minute, and still reaches that tab while it is only out of sight | Tests: a tab that starts to ask, a tab that closes, a tab that drops out of sight |
 | A key never reaches another tab than the one that was read. A borrowed number, and `g` or `enter` after the cursor's tab closed, first say which tab they mean now. No time limit ends that question, and a key answers it only after it was on screen | Tests: a borrowed number, a tab that closes, an hour later, the same key twice at once |
+| `w` picks the next tab on the wrong account, also out of sight or in a closed group, and never goes there. The line that counts what is out of sight names the key | Test: at 12 sizes |
 | Somebody who waits always has a number | Test: all nine taken, a quiet agent starts to ask |
 | A key that goes to a tab says "Going to" and the name before Rex answers. `enter` never goes to a tab: one too many would answer the agent | Tests: the note after a number; `enter` on a tab's page |
 | One tab at a time, the last key wins, and a key older than a second is dropped | Tests in `run.rs`: a slow answer and quick ones |

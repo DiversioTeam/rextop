@@ -847,10 +847,10 @@ fn an_account_that_is_not_the_expected_one_says_so_in_words() {
     // It comes first in its group, and when it is further down, the line about what is further down names it first.
     assert!(text.find("Flaky test hunt") < text.find("Api rate limits"), "{text}");
     let small = tabs_at(&board(), 38, 20, &[]).1.text();
-    assert!(small.contains("↓ 1 on the wrong account, 13 more"), "{small}");
+    assert!(small.contains("↓ w 1 on the wrong account, 13 more"), "{small}");
     let middle = tabs_at(&board(), 60, 20, &[]).1.text();
     // With groups named too, they add up to everything hidden: the wrong account is among them, not on top.
-    assert!(middle.contains("↓ 1 on the wrong account · 2 finished, 3 working, 9 more"), "{middle}");
+    assert!(middle.contains("↓ w 1 on the wrong account · 2 finished, 3 working, 9 more"), "{middle}");
     // An agent that doesn't lead its tab is named when it is the one on the wrong account.
     let mut two = board();
     let tiles = two.tiles.as_mut().expect("tabs");
@@ -1023,7 +1023,7 @@ fn a_closed_group_above_the_screen_is_still_counted() {
     assert!(!text.contains("Quiet  ") && text.contains("Shell 9"), "{text}");
     // The working agent on the wrong account, and the quiet one in the closed group.
     let above = text.lines().nth(2).expect("a line");
-    assert!(above.contains("↑ 2 on the wrong account") && above.contains("5 quiet"), "{text}");
+    assert!(above.contains("↑ w 2 on the wrong account") && above.contains("13 more"), "{text}");
 }
 
 #[test]
@@ -1209,12 +1209,46 @@ fn a_number_still_reaches_its_tab_just_after_the_tab_left_the_screen() {
     assert_eq!(view.press(Key::Char('3'), &now), None);
     assert!(view.draw(&now, 80, 24).text().contains("No tab has that number"));
     // Scrolled away by the owner themselves, a number is free at once: they look at the screen as they scroll.
+    // What they scrolled to is numbered in the order it is read.
     let (mut scrolled, _) = tabs_at(&before, 80, 24, &[Key::PageDown, Key::PageDown]);
     let lower = scrolled.draw(&before, 80, 24);
+    let order: String = numbers(&lower).iter().map(|(number, _)| *number).collect();
+    assert!(order.len() > 1 && "123456789".starts_with(&order), "{order}\n{}", lower.text());
+    // Only moving the cursor changes no number.
+    let (mut moved, _) = tabs_at(&before, 80, 24, &[]);
+    let asks = changed(&before, "Api rate limits", Some(crate::board::Doing::Asks));
+    moved.draw(&asks, 80, 24);
+    moved.press(Key::Right, &asks);
+    assert_eq!(number_of(&moved.draw(&asks, 80, 24), "Api rate limits"), Some('7'));
     for (number, rest) in numbers(&lower) {
         let name: String = rest.chars().take_while(|c| *c != '…').take(6).collect();
         assert!(goes_to(&mut scrolled, Key::Char(number), &before).is_some_and(|to| to.starts_with(name.trim_end())), "{number} {rest}");
     }
+}
+
+#[test]
+fn one_key_picks_the_tab_on_the_wrong_account() {
+    let board = board();
+    for (width, height) in SIZES {
+        // Wherever that tab is, also below the screen or in a closed group: w puts the cursor on it.
+        let (mut view, before) = tabs_at(&board, width, height, &[]);
+        assert_eq!(view.press(Key::Char('w'), &board), None, "w only picks. It never goes to a tab");
+        let after = view.draw(&board, width, height).text();
+        assert!(after.contains("Flaky test hunt") && after.contains("not Company"), "{width}x{height}\n{after}");
+        assert_eq!(goes_to(&mut view, Key::Char('g'), &board).as_deref(), Some("Flaky test hunt"), "{width}x{height}");
+        // The key is said where the wrong account is said: on the line that counts what is out of sight.
+        let hidden = before.text().lines().any(|line| line.contains("on the wrong account") && (line.contains('↓') || line.contains('↑')));
+        if hidden {
+            assert!(before.text().contains("↓ w 1 on the wrong account"), "{width}x{height}\n{}", before.text());
+        }
+    }
+    // With room for it, the keys at the bottom name it too. Without a wrong account they don't.
+    assert!(view_keys(&board, 100, 34).contains("w wrong account"));
+    let fine = Board { tiles: board.tiles.as_ref().map(|tiles| tiles.iter().filter(|tile| !tile.wrong()).cloned().collect()), ..board };
+    assert!(!view_keys(&fine, 100, 34).contains("wrong account"));
+    let (mut view, _) = tabs_at(&fine, 80, 24, &[]);
+    assert_eq!(view.press(Key::Char('w'), &fine), None);
+    assert!(view.draw(&fine, 80, 24).text().contains("No tab is on the wrong account"));
 }
 
 #[test]
@@ -1326,12 +1360,12 @@ fn a_screen_that_is_cut_off_takes_no_key_to_a_tab() {
 fn feedback_gives_the_line_back_to_what_it_covered() {
     let board = board();
     let (mut view, before) = tabs_at(&board, 38, 20, &[]);
-    assert!(before.text().contains("↓ 1 on the wrong account, 13 more"));
+    assert!(before.text().contains("↓ w 1 on the wrong account, 13 more"));
     view.press(Key::Char('9'), &board);
     let told = view.draw(&board, 38, 20).text();
     assert!(told.contains("No tab has that number") && !told.contains("on the wrong account"), "{told}");
     view.later(std::time::Duration::from_secs(7));
-    assert!(view.draw(&board, 38, 20).text().contains("↓ 1 on the wrong account, 13 more"));
+    assert!(view.draw(&board, 38, 20).text().contains("↓ w 1 on the wrong account, 13 more"));
 }
 
 fn view_keys(board: &Board, width: usize, height: usize) -> String {
@@ -1365,7 +1399,9 @@ fn only_these_keys_do_anything_on_the_tabs() {
     for page in [vec![], vec![Key::Enter]] {
         // On the tiles a number goes to a tab. On a tab's own page it does nothing.
         let numbers = if page.is_empty() { "123456789" } else { "" };
-        for c in ('!'..='~').filter(|c| !"qg".contains(*c) && !numbers.contains(*c)) {
+        // And w picks the tab on the wrong account.
+        let picks = if page.is_empty() { "w" } else { "" };
+        for c in ('!'..='~').filter(|c| !"qg".contains(*c) && !numbers.contains(*c) && !picks.contains(*c)) {
             let (mut view, before) = tabs_at(&board, 80, 24, &page);
             assert_eq!(view.press(Key::Char(c), &board), None, "{c}");
             assert_eq!(view.draw(&board, 80, 24).text(), before.text(), "{c}");

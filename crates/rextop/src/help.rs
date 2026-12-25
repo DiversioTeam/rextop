@@ -49,8 +49,9 @@ Example: rextop status --machine studio --json",
 and quiet ones, then tabs without an agent. In a terminal this is a screen that follows the agents
 as they speak: arrows move, enter opens a tab's details, q quits. Nine tabs carry a number that
 stays with the tab. That key, or g for the tab under the cursor, takes you to the tab when
-rextop runs inside Rex, and tells Rex to show it otherwise. Without a terminal, or with --json
-or --machine, it prints once. For each agent: what it says it is doing,
+rextop runs inside Rex, and tells Rex to show it otherwise. w picks the tab on the wrong
+account. Without a terminal, or with --json or --machine, it prints once. For each agent: what
+it says it is doing,
 since when, its model, and the account it runs on if you named your accounts. With the memory and
 the processor use of everything the tab started. Takes a few seconds. Changes nothing.
 

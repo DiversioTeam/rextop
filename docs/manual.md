@@ -86,7 +86,8 @@ tabs, `enter` opens everything about one and `q` quits. Without a terminal, or w
 Nine tabs on screen carry a number, and the keys at the bottom say which numbers there are
 ("1-7 go to tab"). Pressing a number takes you to that tab. `g` does the same for the tab under
 the cursor, also on a tab's own page. The screen says "Going to" and the name at once. `esc` or
-backspace leaves a tab's page.
+backspace leaves a tab's page. `w` puts the cursor on the next tab whose agent is on the wrong
+account, also when it is out of sight or in a closed group. It only picks: `g` goes.
 
 When rextop runs in a Rex tab, the Rex app you are looking at goes there, also into another
 session, and the keys say "go to tab". From any other terminal Rex only puts the tab in front in
@@ -97,6 +98,7 @@ A key never reaches another tab than the one you read:
 
 - A tab keeps its number for as long as it is on screen, wherever its tile moves. When a tab
   starts to ask and jumps to the top, every number still means the tab it meant.
+- What you scroll to yourself is numbered afresh, from 1, in the order it is read.
 - The number of a tab that closed or left the screen by itself is not given to another tab for
   half a minute. In that time it still goes to its tab if the tab is only out of sight, and says
   "No tab has that number" if the tab closed.

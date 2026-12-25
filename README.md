@@ -112,8 +112,8 @@ nothing closed that can't be resumed.
 - **A tile says** what the agent asks or does, for how long, its account, model and effort, and
   the memory of everything the tab started.
 - **The wrong account stands out.** "Personal, not Company" means somebody else is signed in
-  there than the folder was set up for. Accounts show once you named them with
-  `rex-agents account`.
+  there than the folder was set up for. **`w`** puts the cursor on that tab, wherever it is.
+  Accounts show once you named them with `rex-agents account`.
 - **One key takes you there.** Nine tabs carry a number: press it and the Rex app goes to that
   tab. **`g`** does the same for the tab under the cursor, **`enter`** opens everything about
   it. From a terminal outside Rex, the keys say "show in Rex" instead.

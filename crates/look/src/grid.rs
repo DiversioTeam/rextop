@@ -51,12 +51,17 @@ const fn goes(reach: bool) -> &'static str {
 
 /// The keys for the tiles: the longest set that fits. Never more than six. The numbers come first, because one key
 /// is the shortest way to a tab. Then how to reach the tabs that have no number.
-fn tile_keys(reach: bool, width: usize, numbers: Option<(usize, usize)>) -> Vec<Hint> {
+fn tile_keys(reach: bool, width: usize, numbers: Option<(usize, usize)>, astray: bool) -> Vec<Hint> {
     let (short, picked) = if reach { ("go", "go to picked") } else { ("show", "show picked") };
-    let sets: [Vec<Hint>; 4] = match numbers {
+    let sets: [Vec<Hint>; 5] = match numbers {
         Some((low, high)) => {
             let range = range(low, high);
             [
+                if astray {
+                    vec![(range, goes(reach)), ("arrows", "pick"), ("g", picked), ("enter", "details"), ("w", "wrong account"), ("q", "quit")]
+                } else {
+                    vec![]
+                },
                 vec![(range, goes(reach)), ("arrows", "pick"), ("g", picked), ("enter", "details"), ("q", "quit")],
                 vec![(range, goes(reach)), ("↑↓", "pick"), ("enter", "details"), ("q", "quit")],
                 vec![(range, short), ("↑↓", "pick"), ("enter", "details"), ("q", "quit")],
@@ -65,6 +70,7 @@ fn tile_keys(reach: bool, width: usize, numbers: Option<(usize, usize)>) -> Vec<
         }
         // Without a number on screen, `g` is the way.
         None => [
+            if astray { vec![("arrows", "pick"), ("g", goes(reach)), ("enter", "details"), ("w", "wrong account"), ("q", "quit")] } else { vec![] },
             vec![("arrows", "pick"), ("g", goes(reach)), ("enter", "details"), ("q", "quit")],
             vec![("↑↓", "pick"), ("g", goes(reach)), ("enter", "details"), ("q", "quit")],
             vec![("↑↓", "pick"), ("g", short), ("enter", "details"), ("q", "quit")],
@@ -73,7 +79,7 @@ fn tile_keys(reach: bool, width: usize, numbers: Option<(usize, usize)>) -> Vec<
     };
     let wide = |keys: &Vec<Hint>| 2 + keys.iter().map(|(key, does)| key.width() + 1 + does.len()).sum::<usize>() + 3 * keys.len().saturating_sub(1);
     let [.., last] = &sets;
-    sets.iter().find(|keys| wide(keys) <= width).unwrap_or(last).clone()
+    sets.iter().find(|keys| !keys.is_empty() && wide(keys) <= width).unwrap_or(last).clone()
 }
 
 const fn name_and_tone(turn: Turn) -> (&'static str, Tone) {
@@ -273,7 +279,8 @@ fn further(arrow: &str, counts: [usize; 5], astray: usize, width: usize) -> Stri
     let words = ["need you", "finished", "working", "quiet", "other"];
     let groups: Vec<(usize, &str)> = counts.into_iter().zip(words).filter(|(count, _)| *count > 0).collect();
     let total: usize = counts.iter().sum();
-    let wrong = if astray > 0 { format!("{astray} on the wrong account") } else { String::new() };
+    // With the key that picks that tab: on a small screen this line is the only place the tab is mentioned.
+    let wrong = if astray > 0 { format!("w {astray} on the wrong account") } else { String::new() };
     let mut kept = groups.len();
     loop {
         let mut named: Vec<String> = groups[..kept].iter().map(|(count, word)| format!("{count} {word}")).collect();
@@ -421,6 +428,8 @@ pub struct Grid {
     last: [Option<Id>; NUMBERED],
     /// The tabs and their groups, and the size, as last drawn: to tell the owner's own scrolling from news.
     seen: (Vec<(Id, Turn)>, (usize, usize)),
+    /// The tabs in sight as last drawn, in the order they are read.
+    sight: Vec<Id>,
     /// A key was pressed since the last drawing.
     own: bool,
     /// The cursor is on another tab than the one last chosen, because that one closed.
@@ -446,6 +455,7 @@ impl Default for Grid {
             freed: [None; NUMBERED],
             last: [None; NUMBERED],
             seen: (vec![], (0, 0)),
+            sight: vec![],
             own: false,
             fell: false,
             named: None,
@@ -582,6 +592,12 @@ impl Grid {
         // Scrolling and folding are the owner's own doing, and they look at the screen again anyway. News is not.
         let own = self.own && self.seen == (order.clone(), size);
         let now = Instant::now();
+        // What they scrolled to themselves is numbered afresh, in the order it is read.
+        let in_sight: Vec<Id> = visible.iter().map(|(id, _)| *id).collect();
+        if own && in_sight != self.sight {
+            self.slots = [None; NUMBERED];
+        }
+        self.sight = in_sight;
         for at in 0..NUMBERED {
             if let Some(id) = self.slots[at].filter(|id| !visible.iter().any(|(one, _)| one == id)) {
                 (self.slots[at], self.freed[at], self.last[at]) = (None, (!own).then_some(now), (!own).then_some(id));
@@ -706,6 +722,19 @@ impl Grid {
                 Some(tile) => return self.go(tile),
                 None => self.say(crate::words!(Fact, "Pick a tab first")),
             },
+            // Picks the next tab on the wrong account, wherever it is. It never goes there: that is for g.
+            Key::Char('w') => {
+                let tiles: Vec<&Tile> = board.tiles.iter().flatten().collect();
+                let here = self.picked(board).and_then(|tile| tiles.iter().position(|one| one.id == tile.id));
+                let after = here.map_or(0, |at| at + 1);
+                match (0..tiles.len()).map(|step| tiles[(after + step) % tiles.len()]).find(|tile| tile.wrong()) {
+                    Some(tile) => {
+                        self.back(tile.id, tile.turn());
+                        self.fell = false;
+                    }
+                    None => self.say(crate::words!(Fact, "No tab is on the wrong account")),
+                }
+            }
             Key::Char(number @ '1'..='9') => {
                 let at = number as usize - '1' as usize;
                 // The number as it was drawn. A tab that closed since then has none.
@@ -874,12 +903,16 @@ impl Grid {
         let text = further("↓", hidden, astray, width);
         // An empty line under the tiles, so this never reads as the caption of the last one.
         out.push(Line::default());
-        let further = Line::default().add(Tone::Dim, text);
+        // The key in it reads as a key, like those on the last line.
+        let further = match text.split_once(" w ") {
+            Some((arrow, rest)) => Line::default().add(Tone::Dim, format!("{arrow} ")).bold(Tone::Plain, "w").add(Tone::Dim, format!(" {rest}")),
+            None => Line::default().add(Tone::Dim, text),
+        };
         let numbers = (1..=NUMBERED).filter(|number| self.slots[number - 1].is_some());
         let keys = match self.spot {
             Some(Spot::Fold(_)) if width >= 56 => FOLD_KEYS.to_vec(),
             Some(Spot::Fold(_)) => FOLD_KEYS[1..].to_vec(),
-            _ => tile_keys(board.reach, width, numbers.clone().min().zip(numbers.max())),
+            _ => tile_keys(board.reach, width, numbers.clone().min().zip(numbers.max()), board.tiles.iter().flatten().any(Tile::wrong)),
         };
         self.own = false;
         out.extend([if self.noted().is_some() { self.status(width) } else { further }, hints(&keys, width)]);
