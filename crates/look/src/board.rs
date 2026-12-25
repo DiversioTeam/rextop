@@ -130,13 +130,29 @@ pub struct Board {
     pub(crate) memory: Memory,
     /// `None` when Rex didn't answer. That is not the same as no tabs.
     pub(crate) tiles: Option<Vec<Tile>>,
+    /// Whether the Rex app the owner is looking at can go to a tab. Otherwise Rex can only be told to show it.
+    #[serde(default)]
+    pub(crate) reach: bool,
+    /// Which promise that is. It counts up whenever another app is meant, or none.
+    #[serde(skip)]
+    pub(crate) promise: u64,
+    /// How many processor cores the machine has, so a tab's use can be said as a part of them. 0 when not known.
+    #[serde(default)]
+    pub(crate) cores: u32,
 }
 
 impl Board {
     /// Sorts by who has the next move: whoever waits longest for the owner first, and what just finished before what
     /// finished earlier. The app has no say in the order.
     #[must_use]
-    pub fn new(name: Name, memory: Memory, mut tiles: Option<Vec<Tile>>) -> Self {
+    pub fn new(name: Name, memory: Memory, tiles: Option<Vec<Tile>>) -> Self {
+        let mut board = Self { name, memory, tiles, reach: false, promise: 0, cores: 0 };
+        board.sort();
+        board
+    }
+
+    fn sort(&mut self) {
+        let tiles = &mut self.tiles;
         // Within a group: an agent on the wrong account first, because every minute there spends the wrong plan. Then the
         // longest wait, or the newest news. Without a time, after those with one.
         let place = |worker: &Worker| {
@@ -149,14 +165,13 @@ impl Board {
         for tile in tiles.iter_mut().flatten() {
             tile.workers.sort_by_key(place);
         }
-        if let Some(tiles) = &mut tiles {
+        if let Some(tiles) = tiles {
             tiles.sort_by(|a, b| {
                 // Tabs without an agent have no news, so the biggest comes first.
                 let key = |tile: &Tile| tile.lead().map_or((Turn::Other, true, u64::MAX - tile.mb), |lead| (place(lead).0, !tile.wrong(), place(lead).2));
                 key(a).cmp(&key(b)).then_with(|| a.name.as_str().cmp(b.name.as_str())).then_with(|| a.id.cmp(&b.id))
             });
         }
-        Self { name, memory, tiles }
     }
 
     /// The machine they are on.
@@ -172,8 +187,38 @@ impl Board {
         Some(Turn::ALL.map(|turn| tiles.iter().filter(|tile| tile.turn() == turn).count()))
     }
 
+    /// Says that the Rex app the owner is looking at can go to a tab, so the keys can promise that.
+    #[must_use]
+    pub const fn reach(mut self, yes: bool) -> Self {
+        self.reach = yes;
+        self
+    }
+
+    /// Says how many processor cores the machine has.
+    #[must_use]
+    pub const fn cores(mut self, cores: u32) -> Self {
+        self.cores = cores;
+        self
+    }
+
+    /// The same, with the number of the promise. `None` when no app can be promised.
+    #[must_use]
+    pub const fn promise(mut self, promise: Option<u64>) -> Self {
+        (self.reach, self.promise) = match promise {
+            Some(number) => (true, number),
+            None => (false, 0),
+        };
+        self
+    }
+
     pub(crate) fn of(&self, turn: Turn) -> impl Iterator<Item = &Tile> {
         self.tiles.iter().flatten().filter(move |tile| tile.turn() == turn)
+    }
+
+    /// What a tab is called, for an answer that names it.
+    #[must_use]
+    pub fn name_of(&self, id: Id) -> Option<&str> {
+        self.tile(id).map(|tile| tile.name.as_str())
     }
 
     pub(crate) fn tile(&self, id: Id) -> Option<&Tile> {
@@ -192,6 +237,35 @@ impl Board {
             if tile.cpu.abs_diff(old.cpu) <= 5.max(old.cpu / 5) && (tile.cpu == 0) == (old.cpu == 0) {
                 tile.cpu = old.cpu;
             }
+        }
+        self.sort();
+        self.keep_order(last);
+    }
+
+    /// Keeps tabs without an agent in the order they had, also when the sizes are taken as they are. One of them
+    /// moves ahead of its neighbour only when it is clearly the bigger one, by more than a fifth. So two tabs never
+    /// trade places over a few megabytes, and no size on screen has to stay wrong to keep them still.
+    pub(crate) fn keep_order(&mut self, last: &Self) {
+        let Some(tiles) = &mut self.tiles else { return };
+        let start = tiles.iter().position(|tile| tile.lead().is_none()).unwrap_or(tiles.len());
+        let rest = &mut tiles[start..];
+        // They come last. If that ever changes, the plain order by size is still a right one.
+        if rest.iter().any(|tile| tile.lead().is_some()) {
+            return;
+        }
+        let was = |tile: &Tile| last.tiles.iter().flatten().filter(|old| old.lead().is_none()).position(|old| old.id == tile.id).unwrap_or(usize::MAX);
+        // New ones come after those that were there, biggest first as they were sorted.
+        rest.sort_by_cached_key(was);
+        // Is any tab clearly bigger than one that stands before it? Then the order by size is the true one. A
+        // neighbour is not enough to ask: five tabs that each grew a little more than the one before would never move.
+        let mut smallest = u64::MAX;
+        let mut clear = false;
+        for tile in rest.iter() {
+            clear |= smallest != u64::MAX && tile.mb.saturating_mul(5) > smallest.saturating_mul(6);
+            smallest = smallest.min(tile.mb);
+        }
+        if clear {
+            rest.sort_by_key(|tile| std::cmp::Reverse(tile.mb));
         }
     }
 }

@@ -112,9 +112,21 @@ nothing closed that can't be resumed.
 - **A tile says** what the agent asks or does, for how long, its account, model and effort, and
   the memory of everything the tab started.
 - **The wrong account stands out.** "Personal, not Company" means somebody else is signed in
-  there than the folder was set up for. Accounts show once you named them with
-  `rex-agents account`.
-- **`enter`** opens everything about one tab, **`g`** shows the tab in Rex.
+  there than the folder was set up for. **`w`** puts the cursor on that tab, wherever it is.
+  Accounts show once you named them with `rex-agents account`.
+- **One key takes you there.** Nine tabs carry a number: press it and the Rex app goes to that
+  tab. **`g`** does the same for the tab under the cursor, **`enter`** opens everything about
+  it. From a terminal outside Rex, the keys say "show in Rex" instead.
+- **Never the wrong tab.** A tab keeps its number for as long as it is open, wherever its tile
+  moves and whatever you scroll to. A key that could mean another tab than the one you read
+  first says which tab it means now.
+
+What holds the memory is on the same screen. The first line says what all tabs hold together
+and names the tab that holds the most, with the key that goes to it. Every group says what its
+tabs hold. **`m`** lists every tab, the one that holds the most first, with what its agent is
+doing, and says what the tabs take of the processor ("2.9 of 16 cores"):
+
+![rextop tabs saying what each tab holds, and the list by memory, with invented data](docs/tabs-memory.gif)
 
 It fits the screen it gets, from a wide monitor down to 38 columns, the width of a phone. What
 is above or below the screen is said in words, so nobody who waits is missed:

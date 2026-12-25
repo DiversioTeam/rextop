@@ -47,8 +47,12 @@ Example: rextop status --machine studio --json",
         "rextop tabs [--machine NAME] [--json]",
         "Every tab in Rex, whoever has the next move first: agents that need you, then finished, working
 and quiet ones, then tabs without an agent. In a terminal this is a screen that follows the agents
-as they speak: arrows move, enter opens a tab's details, g shows the tab in Rex, q quits. Without a
-terminal, or with --json or --machine, it prints once. For each agent: what it says it is doing,
+as they speak: arrows move, enter opens a tab's details, q quits. Nine tabs carry a number that
+stays with the tab. That key, or g for the tab under the cursor, takes you to the tab when
+rextop runs inside Rex, and tells Rex to show it otherwise. w picks the tab on the wrong
+account. m lists the same tabs by memory, the one that holds the most first, and m again leads
+back. Without a terminal, or with --json or --machine, it prints once. For each agent: what
+it says it is doing,
 since when, its model, and the account it runs on if you named your accounts. With the memory and
 the processor use of everything the tab started. Takes a few seconds. Changes nothing.
 

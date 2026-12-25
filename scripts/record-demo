@@ -3,8 +3,9 @@
 
 demo        rextop itself, with its invented sample data
 clean-up    rextop, then a replay of what an agent answered to such a brief, with every name changed
-tabs        the tabs and their agents, while the invented agents ask, finish and go on
-tabs-phone  the same on a screen as narrow as a phone
+tabs         the tabs and their agents, while the invented agents ask, finish and go on, and the keys that go to a tab
+tabs-memory  what the tabs hold, and the list by memory
+tabs-phone   the same on a screen as narrow as a phone
 
 Needs asciinema and agg. Usage: scripts/record-demo PATH_TO_REXTOP [NAME...]
 Without a name it records all of them.
@@ -38,18 +39,33 @@ CLEAN_UP = [("", 3.0), (DOWN, 0.7), (DOWN, 0.6), (DOWN, 1.6), (SPACE, 2.2), ("c"
 # The invented tabs change by themselves: after 8 seconds an agent asks, after 16 one that asked goes on,
 # after 26 one finishes and after 36 a quiet one starts to work. The keys below fit around that.
 TABS = [
-    # Who needs me? While looking, one more agent asks and its tab moves up.
-    ("", 10.5),
-    # Down to the agent that is signed in to the wrong account, and everything about its tab.
-    (DOWN, 0.8), (DOWN, 0.8), (DOWN, 2.0), (ENTER, 6.0), (ESCAPE, 4.0),
-    # On to a quiet one. Meanwhile an agent finishes. Then the quiet one starts, and the cursor goes with it.
-    (DOWN, 1.0), (DOWN, 16.0), ("q", 0.5),
+    # Who needs me? The number on a tile goes to its tab. With invented tabs the screen says where Rex would go.
+    ("", 5.0), ("2", 4.5),
+    # Meanwhile one more agent asked and its tab moved up. It kept its number.
+    ("7", 4.0),
+    # The agent that is signed in to the wrong account, everything about its tab, and into it.
+    ("w", 3.5), (ENTER, 5.5), ("g", 4.5),
+    # Meanwhile an agent finishes.
+    ("", 3.5), ("q", 0.5),
+]
+TABS_MEMORY = [
+    # What holds the memory? The first line and every group say it.
+    ("", 6.0),
+    # All tabs, the one that holds the most first. g goes to the first row.
+    ("m", 6.0),
+    # The third holds nearly as much and has been quiet for two days.
+    (DOWN, 0.9), (DOWN, 2.5), (ENTER, 5.5), (ESCAPE, 2.0), ("g", 4.5),
+    # Back to the tiles, on the tab that was picked.
+    ("m", 4.0), ("q", 0.5),
 ]
 TABS_PHONE = [
     ("", 9.5),
-    (DOWN, 0.6), (DOWN, 0.6), (DOWN, 0.6), (DOWN, 0.6), (DOWN, 0.6), (DOWN, 2.0), (ENTER, 5.0), (ESCAPE, 2.5),
-    # Further down, the top says who still waits above.
-    (DOWN, 0.8), (DOWN, 0.8), (DOWN, 0.8), (DOWN, 0.8), (DOWN, 4.5), ("q", 0.5),
+    # A number goes to its tab here too.
+    ("3", 3.5),
+    # The list by memory, and into the second largest.
+    ("m", 5.0), (DOWN, 2.5), ("g", 4.0), ("m", 3.0),
+    # The agent on the wrong account is further down. w finds it.
+    ("w", 4.0), ("g", 4.0), ("q", 0.5),
 ]
 
 # Seconds before each part, and the part. Styles: *bold*, ~dim~, +green+, =amber=.
@@ -130,6 +146,7 @@ else:
         "demo": (f"{rextop} sample", DEMO),
         "clean-up": (f"{os.path.abspath(__file__)} --replay {rextop}", CLEAN_UP),
         "tabs": (f"{rextop} sample --tabs", TABS),
+        "tabs-memory": (f"{rextop} sample --tabs", TABS_MEMORY),
         "tabs-phone": (f"{rextop} sample --tabs", TABS_PHONE, 44, 40),
     }
     for name in sys.argv[2:] or recordings:

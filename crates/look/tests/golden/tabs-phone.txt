@@ -1,33 +1,33 @@
 
-  atlas  ● 30 GB free
+  atlas  ● 30 GB free   tabs 12.7 GB
 
-  Needs you  3
-  ▌ Login page copy                     2h
+  Needs you  3 · 2.3 GB
+  1 Login page copy                     2h
   ▌ Stopped on an error
-  ▌ Company · Claude sonnet-9       410 MB
+  ▌ Company · Claude sonnet-9       0.4 GB
 
-  █ Billing webhooks                   12m
+  2 Billing webhooks                   12m
   █ Allow: run the migration on staging
   █ Company · Claude opus-9         1.2 GB
 
-  ▌ Search reindex                      3m
+  3 Search reindex                      3m
   ▌ Allow: git push
-  ▌ Personal · Codex gpt-9          640 MB
+  ▌ Personal · Codex gpt-9          0.6 GB
 
-  Finished  1 of 2
-  ▌ Docs cleanup                        8m
+  Finished  1 of 2 · 0.7 GB
+  4 Docs cleanup                        8m
   ▌ Rewrote the install guide
-  ▌ Company · Claude sonnet-9       380 MB
+  ▌ Company · Claude sonnet-9       0.4 GB
 
-
-  ↓ 1 on the wrong account, 12 more
-  enter details   g show tab   q quit
+  m largest: Api rate limits 2.4 GB
+  ↓ 13 more · w 1 on the wrong account
+  1-4 show   ↑↓ enter details   q quit
 
 === colors ===
 
-  .....  G GG GG GGGG
+  .....  G GG GG GGGG   dddd .... ..
 
-  AAAAA AAA  d
+  AAAAA AAA  d d ddd dd
   A ..... .... ....                     ..
   A AAAAAAA AA AA AAAAA
   A ddddddd d dddddd dddddddd       ddd dd
@@ -40,14 +40,14 @@
   A ...... ... ....
   A dddddddd d ddddd ddddd          ddd dd
 
-  GGGGGGGG  d dd d
+  GGGGGGGG  d dd d d ddd dd
   G .... .......                        dd
   G ....... ... ....... .....
   G ddddddd d dddddd dddddddd       ddd dd
 
-
-  d d dd ddd ddddd dddddddd dd dddd
-  ..... ddddddd   . dddd ddd   . dddd
+  . dddddddd ... .... ...... ... ..
+  d dd dddd d . d dd ddd ddddd ddddddd
+  ... dddd   .. ..... ddddddd   . dddd
 
 === tiles ===
 
@@ -58,7 +58,7 @@
   ttttttttttttttttttttttttttttttttttttttttt
   ttttttttttttttttttttttttttttttttttttttttt
 
-  ppPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP
+  ttPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP
   ppppppppppppppppppppppppppppppppppppppppp
   ppppppppppppppppppppppppppppppppppppppppp
 

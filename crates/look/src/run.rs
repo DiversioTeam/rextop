@@ -70,6 +70,33 @@ pub(crate) trait Shown: PartialEq + Send + 'static {
     fn memories(&mut self) -> Vec<&mut Memory>;
     /// Keeps the numbers of the last one where they only trembled.
     fn calm(&mut self, last: &Self);
+    /// Now and then the numbers are taken as they are, so none stays behind for good. What must hold still even
+    /// then is kept here.
+    fn exact(&mut self, _last: &Self) {}
+    /// How long until the screen must be drawn again with nothing new, because words on it have had their time.
+    /// What a key would do on the screen as it was last drawn. When a drawing changes this, a key typed before the
+    /// drawing was finished was typed at another screen.
+    fn meaning(_view: &Self::View) -> String {
+        String::new()
+    }
+    /// Whether this key is one that takes the owner to a tab. Such a key does nothing at all when it was typed at
+    /// another screen than the one it reaches: not even move the cursor, which the next key would go by.
+    fn heads_for_a_tab(_key: Key) -> bool {
+        false
+    }
+    /// A key for a tab was not pressed, because it was typed at another screen. What the screen says about it.
+    fn dropped(&self, view: &mut Self::View, _key: Key, _typed: Instant) {
+        Self::say(view, crate::words!(Fact, "Screen changed. Press that key again"));
+    }
+    /// The drawing that `draw` made is on the terminal now. What appeared with it has been readable from here on.
+    fn flushed(_view: &mut Self::View) {}
+    /// The same as `press`, for a key with the time it was typed: how long a question was read counts from there.
+    fn press_at(&self, view: &mut Self::View, key: Key, _typed: Instant) -> Option<Ask> {
+        self.press(view, key)
+    }
+    fn due(_view: &Self::View) -> Option<Duration> {
+        None
+    }
     fn draw(&self, view: &mut Self::View, width: usize, height: usize) -> Picture;
     fn press(&self, view: &mut Self::View, key: Key) -> Option<Ask>;
     fn say(view: &mut Self::View, note: Fact);
@@ -141,8 +168,38 @@ impl Shown for Board {
         view.press(key, self)
     }
 
+    fn heads_for_a_tab(key: Key) -> bool {
+        matches!(key, Key::Char('1'..='9' | 'g'))
+    }
+
+    fn dropped(&self, view: &mut Grid, key: Key, typed: Instant) {
+        // While Rex gives no answer nothing moves and nothing is taken back, whatever is typed.
+        if self.tiles.is_some() {
+            view.dropped(key, typed);
+        }
+    }
+
+    fn flushed(view: &mut Grid) {
+        view.flushed();
+    }
+
+    fn press_at(&self, view: &mut Grid, key: Key, typed: Instant) -> Option<Ask> {
+        view.press_at(key, self, typed)
+    }
+
     fn say(view: &mut Grid, note: Fact) {
         view.say(note);
+    }
+
+    fn exact(&mut self, last: &Self) {
+        self.keep_order(last);
+    }
+
+    fn meaning(view: &Grid) -> String {
+        view.meaning()
+    }
+    fn due(view: &Grid) -> Option<Duration> {
+        view.due()
     }
 
     // The cursor is on a tab, and a tab moves only when its agent has news.
@@ -155,7 +212,8 @@ impl Shown for Board {
 
 /// Everything that can wake the screen.
 pub(crate) enum News {
-    Key(Key),
+    /// With when it was typed.
+    Key(Key, Instant),
     Resized,
     /// There are new facts to pick up.
     Facts,
@@ -188,7 +246,8 @@ const fn key(code: KeyCode, control: bool, arrows: bool) -> Option<Key> {
         KeyCode::PageDown => Key::PageDown,
         KeyCode::Char(' ') => Key::Space,
         KeyCode::Enter => Key::Enter,
-        KeyCode::Esc => Key::Esc,
+        // A phone's keyboard often has no esc.
+        KeyCode::Esc | KeyCode::Backspace => Key::Esc,
         KeyCode::Tab | KeyCode::Right => Key::Next,
         KeyCode::BackTab | KeyCode::Left => Key::Previous,
         KeyCode::Char(c) => Key::Char(c),
@@ -201,7 +260,7 @@ fn listen(send: &Sender<News>, arrows: bool) {
         let news = match event::read() {
             Ok(Event::Key(pressed)) if pressed.kind != KeyEventKind::Release => {
                 match key(pressed.code, pressed.modifiers.contains(KeyModifiers::CONTROL), arrows) {
-                    Some(key) => News::Key(key),
+                    Some(key) => News::Key(key, Instant::now()),
                     None => continue,
                 }
             }
@@ -260,7 +319,7 @@ pub(crate) fn drive<B: Backend, S: Shown>(
     theme: Theme,
     news: &Receiver<News>,
     newest: &Newest<S>,
-    asks: &Sender<(Ask, Name)>,
+    asks: &Sender<(Ask, Name, Instant)>,
     mut around: impl FnMut(bool) -> io::Result<()>,
 ) -> io::Result<usize>
 where
@@ -273,9 +332,18 @@ where
     // Another machine was asked for. Until it is here, no key may reach the one that is still on screen.
     let mut switching = None::<Instant>;
     let mut exact = Instant::now();
+    // When the screen was last drawn, and whether that drawing changed what a key does. And whether the terminal
+    // changed its size since, which changes everything on it.
+    let (mut shown, mut resized) = ((Instant::now(), false), false);
+    // What keys meant on the screen as it was last drawn.
+    let mut drawn = String::new();
     loop {
         let view = views.entry(on(facts.as_deref())).or_default();
         if dirty {
+            // A key handled since the last drawing may have changed what keys mean, and this drawing may change
+            // it back, as when w finds nothing: the cursor is where it was. A key typed meanwhile was still typed
+            // before the answer could be read.
+            let stirred = S::meaning(view) != drawn;
             around(true)?;
             terminal
                 .draw(|frame| {
@@ -285,12 +353,25 @@ where
                 })
                 .map_err(io::Error::other)?;
             around(false)?;
+            // Only now can it be read: a slow terminal must not count as reading time.
+            S::flushed(view);
             draws += 1;
             dirty = false;
+            // Against the last finished drawing: a key handled since may itself have changed what keys mean, as
+            // leaving a tab's page does, and a key typed before this drawing was typed at the screen before it.
+            let meaning = S::meaning(view);
+            shown = (Instant::now(), resized || stirred || meaning != drawn);
+            drawn = meaning;
+            resized = false;
         }
-        let first = match news.recv_timeout(TICK) {
+        // Feedback leaves on time, also when nothing else happens.
+        let due = S::due(view);
+        let first = match news.recv_timeout(due.map_or(TICK, |due| due.min(TICK))) {
             Ok(first) => Some(first),
-            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Timeout) => {
+                dirty |= due.is_some();
+                None
+            }
             Err(RecvTimeoutError::Disconnected) => return Ok(draws),
         };
         // Before any key, so nobody acts on facts from before a nap.
@@ -301,32 +382,57 @@ where
         for item in first.into_iter().chain(news.try_iter()) {
             let view = views.entry(on(facts.as_deref())).or_default();
             match item {
-                News::Key(pressed) if pressed != Key::Char('q') && switching.is_some_and(|since| since.elapsed() < SWITCH) => {
+                News::Key(pressed, _) if pressed != Key::Char('q') && switching.is_some_and(|since| since.elapsed() < SWITCH) => {
                     S::say(view, crate::words!(Fact, "One moment, going to the other machine"));
                     dirty = true;
                 }
-                News::Key(pressed) => {
+                News::Key(pressed, typed) => {
                     (last_key, dirty) = (Instant::now(), true);
+                    // Typed before the screen it would act on was there, or so long ago that the owner has moved on.
+                    // Or an earlier key in this batch already changed what keys mean, as leaving a tab's page does,
+                    // and that screen was not drawn yet.
+                    let undrawn = S::meaning(view) != drawn;
+                    let unread = typed.elapsed() > STALE || (typed < shown.0 && shown.1) || undrawn;
+                    if unread && S::heads_for_a_tab(pressed) {
+                        // Not pressed at all: a number moves the cursor, and the next g would go by it.
+                        match &facts {
+                            Some(facts) => facts.dropped(view, pressed, typed),
+                            None => S::say(view, crate::words!(Fact, "Screen changed. Press that key again")),
+                        }
+                        continue;
+                    }
                     let ask = match &facts {
-                        Some(facts) => facts.press(view, pressed),
+                        Some(facts) => facts.press_at(view, pressed, typed),
                         None => (pressed == Key::Char('q')).then_some(Ask::Quit),
                     };
                     match ask {
                         Some(Ask::Quit) => return Ok(draws),
+                        // A tab that opens under their fingers takes what they type next. Nothing moves; they
+                        // press again, on a screen they have read.
+                        Some(ask) if ask.goes() && unread => S::say(view, crate::words!(Fact, "Screen changed. Press that key again")),
                         // With the machine on screen, because another one may be there by the time this is done.
                         Some(ask) => {
                             switching = ask.switches().then(Instant::now);
-                            asks.send((ask, facts.as_ref().map_or_else(|| Name::fit(""), |facts| facts.name().clone()))).unwrap_or_default();
+                            asks.send((ask, facts.as_ref().map_or_else(|| Name::fit(""), |facts| facts.name().clone()), typed)).unwrap_or_default();
                         }
                         None => {}
                     }
                 }
-                News::Resized => dirty = true,
+                // What comes after it was typed at another size. It waits until the screen was drawn at this one,
+                // so a key never acts on a screen too small to read.
+                News::Resized => {
+                    (dirty, resized) = (true, true);
+                    break;
+                }
                 News::Facts => {
                     let Some(mut new) = newest.lock().unwrap_or_else(PoisonError::into_inner).take() else { continue };
                     match &facts {
                         Some(facts) if exact.elapsed() < CALM => new.calm(facts),
-                        _ => exact = Instant::now(),
+                        Some(facts) => {
+                            new.exact(facts);
+                            exact = Instant::now();
+                        }
+                        None => exact = Instant::now(),
                     }
                     received = Received::now(&mut *new);
                     if facts.as_ref() != Some(&new) {
@@ -387,6 +493,57 @@ pub fn watch(
     show(pause, bell, collect, answer)
 }
 
+/// How old a key for a tab may be when Rex gets to it, counted from when it was typed: the wait for the screen
+/// and the wait behind another key are one wait. Rex then has as long again to say which app is here, so it is
+/// asked to move the app within a second of the key or not at all.
+const STALE: Duration = Duration::from_millis(500);
+
+/// Answers what the owner asked for, and sends each answer back as news.
+fn serve(asked: Receiver<(Ask, Name, Instant)>, answer: impl Fn(Ask, Name) -> Option<Reply> + Send + Sync + 'static, send: &Sender<News>, hurry: &Sender<()>) {
+    fn reply(ask: Ask, machine: Name, answer: &dyn Fn(Ask, Name) -> Option<Reply>, send: &Sender<News>, hurry: &Sender<()>) -> bool {
+        let switches = ask.switches();
+        match answer(ask, machine) {
+            Some(reply) => send.send(News::Answer(reply, switches)).is_ok(),
+            None => hurry.send(()).is_ok(),
+        }
+    }
+    let answer = Arc::new(answer);
+    // Going to a tab happens one at a time. Side by side, two quick keys could finish either way round.
+    let (lane, in_turn) = channel::<(Ask, Name, Instant)>();
+    {
+        let (answer, send, hurry) = (Arc::clone(&answer), send.clone(), hurry.clone());
+        thread::spawn(move || {
+            while let Ok(mut next) = in_turn.recv() {
+                // Of the keys pressed while Rex was busy, the last one says where the owner wants to be.
+                while let Ok(later) = in_turn.try_recv() {
+                    next = later;
+                }
+                let (ask, machine, since) = next;
+                // A key from before Rex was slow must not pull the owner out of the tab they have reached meanwhile.
+                if since.elapsed() > STALE {
+                    let note = crate::words!(Fact, "Rex was slow, so that key was dropped");
+                    if send.send(News::Answer(Reply { note, copy: None }, false)).is_err() {
+                        return;
+                    }
+                    continue;
+                }
+                reply(ask, machine, &*answer, &send, &hurry);
+            }
+        });
+    }
+    for (ask, machine, typed) in asked {
+        if ask.goes() {
+            if lane.send((ask, machine, typed)).is_err() {
+                return;
+            }
+            continue;
+        }
+        let (answer, send, hurry) = (Arc::clone(&answer), send.clone(), hurry.clone());
+        // Each on its own, so a machine that is slow to answer doesn't hold up the way to another.
+        thread::spawn(move || reply(ask, machine, &*answer, &send, &hurry));
+    }
+}
+
 fn show<S: Shown>(
     pause: Duration,
     (hurry, hurried): (Sender<()>, Receiver<()>),
@@ -396,7 +553,7 @@ fn show<S: Shown>(
     let theme = theme(std::env::var_os("NO_COLOR").as_deref());
     let mut terminal = ratatui::try_init().inspect_err(|_| ratatui::restore())?;
     let (send, news) = channel();
-    let (asks, asked) = channel::<(Ask, Name)>();
+    let (asks, asked) = channel::<(Ask, Name, Instant)>();
     let (keys, facts) = (send.clone(), send.clone());
     let newest = Newest::<S>::default();
     let slot = Arc::clone(&newest);
@@ -414,18 +571,7 @@ fn show<S: Shown>(
             let _ = hurried.recv_timeout(pause);
         }
     });
-    thread::spawn(move || {
-        let answer = Arc::new(answer);
-        for (ask, machine) in asked {
-            let (answer, send, hurry) = (Arc::clone(&answer), send.clone(), hurry.clone());
-            // Each on its own, so a machine that is slow to answer doesn't hold up the way to another.
-            let switches = ask.switches();
-            thread::spawn(move || match answer(ask, machine) {
-                Some(reply) => send.send(News::Answer(reply, switches)).is_ok(),
-                None => hurry.send(()).is_ok(),
-            });
-        }
-    });
+    thread::spawn(move || serve(asked, answer, &send, &hurry));
     let whole_frames = |begin| {
         if begin { execute!(io::stdout(), BeginSynchronizedUpdate) } else { execute!(io::stdout(), EndSynchronizedUpdate).and_then(|()| io::stdout().flush()) }
     };
@@ -440,6 +586,86 @@ mod tests {
 
     fn others_age(facts: &Facts) -> u64 {
         if let State::Seen { memory, .. } = facts.machine.others[0].state { memory.minutes_old } else { 0 }
+    }
+
+    /// Sends these tabs to `serve` at once and returns what came back. Rex takes `slow` for tab 1.
+    fn asked_for(tabs: &[u64], slow: Duration) -> Vec<String> {
+        use crate::facts::Id;
+        let (asks, asked) = channel();
+        let (send, news) = channel();
+        let (hurry, _hurried) = channel();
+        let answer = move |ask: Ask, _: Name| {
+            let (Ask::ShowTab(Id(id)) | Ask::GoIn(Id(id), _)) = ask else { return None };
+            if id == 1 {
+                thread::sleep(slow);
+            }
+            Some(Reply { note: crate::words!(Fact, "Went to {}", id), copy: None })
+        };
+        thread::spawn(move || serve(asked, answer, &send, &hurry));
+        for (at, id) in tabs.iter().enumerate() {
+            // Both asks of the tiles go one at a time: from inside Rex and from any other terminal.
+            let ask = if id % 2 == 0 { Ask::GoIn(Id(*id), 1) } else { Ask::ShowTab(Id(*id)) };
+            asks.send((ask, crate::words!(Name, "atlas"), Instant::now())).expect("sent");
+            // The first is with Rex by the time the others are pressed.
+            if at == 0 {
+                thread::sleep(Duration::from_millis(60));
+            }
+        }
+        let mut back = vec![];
+        while let Ok(News::Answer(reply, _)) = news.recv_timeout(slow + Duration::from_millis(600)) {
+            back.push(reply.note.as_str().to_owned());
+        }
+        back
+    }
+
+    #[test]
+    fn the_last_tab_asked_for_is_where_rex_ends_up() {
+        // One at a time, in the order pressed.
+        assert_eq!(asked_for(&[1, 2], Duration::from_millis(150)), ["Went to 1", "Went to 2"]);
+        // Of the keys pressed while Rex was busy with the first, only the last one counts.
+        assert_eq!(asked_for(&[1, 2, 3], Duration::from_millis(150)), ["Went to 1", "Went to 3"]);
+    }
+
+    #[test]
+    fn every_way_to_a_tab_waits_its_turn() {
+        use crate::facts::Id;
+        // Also the main screen's own: two of them side by side could finish either way round.
+        for ask in [Ask::ShowTab(Id(1)), Ask::GoIn(Id(1), 1), Ask::GoToTab(Id(1))] {
+            assert!(ask.goes(), "{ask:?}");
+        }
+        assert!(!Ask::NextMachine.goes());
+    }
+
+    #[test]
+    fn a_key_is_as_old_as_when_it_was_typed() {
+        use crate::facts::Id;
+        // The screen got to this key late and Rex is free. The wait before counts: the owner has moved on.
+        let (asks, asked) = channel();
+        let (send, news) = channel();
+        let (hurry, _hurried) = channel();
+        let answer = |_: Ask, _: Name| Some(Reply { note: crate::words!(Fact, "Went"), copy: None });
+        thread::spawn(move || serve(asked, answer, &send, &hurry));
+        let typed = Instant::now().checked_sub(Duration::from_millis(600)).expect("a moment ago");
+        asks.send((Ask::GoIn(Id(2), 1), crate::words!(Name, "atlas"), typed)).expect("sent");
+        let Ok(News::Answer(reply, _)) = news.recv_timeout(Duration::from_secs(2)) else { panic!("no answer") };
+        assert_eq!(reply.note.as_str(), "Rex was slow, so that key was dropped");
+    }
+
+    #[test]
+    fn the_letters_beside_the_arrows_move_too() {
+        // On the tabs, where the arrows move in four directions. A phone's keyboard may have no arrows.
+        for (letter, arrow) in [('h', Key::Left), ('j', Key::Down), ('k', Key::Up), ('l', Key::Right)] {
+            assert_eq!(key(KeyCode::Char(letter), false, true), Some(arrow), "{letter}");
+        }
+        assert_eq!(key(KeyCode::Backspace, false, true), Some(Key::Esc));
+        assert_eq!(key(KeyCode::Char('c'), true, true), Some(Key::Char('q')));
+    }
+
+    #[test]
+    fn a_key_from_before_rex_was_slow_is_dropped() {
+        // By the time Rex is done with the first tab, the owner is in it. The second key must not pull them out.
+        assert_eq!(asked_for(&[1, 2], Duration::from_millis(1200)), ["Went to 1", "Rex was slow, so that key was dropped"]);
+        assert_eq!(asked_for(&[1, 2], Duration::from_millis(700)), ["Went to 1", "Rex was slow, so that key was dropped"]);
     }
 
     #[test]

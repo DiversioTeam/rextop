@@ -581,7 +581,7 @@ pub fn board_after(seconds: u64) -> Board {
             (agent.doing, agent.minutes, agent.says, agent.helpers) = (doing, Some((now - from) / 60), Heard::fit(says), 0);
         }
     }
-    Board::new(words!(Name, "atlas"), Memory { total_mb: 62_500, free_mb: 29_900, waiting: false, minutes_old: 0 }, Some(tiles))
+    Board::new(words!(Name, "atlas"), Memory { total_mb: 62_500, free_mb: 29_900, waiting: false, minutes_old: 0 }, Some(tiles)).cores(16)
 }
 
 #[cfg(test)]

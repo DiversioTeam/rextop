@@ -71,6 +71,12 @@ pub enum Ask {
     GoToTab(Id),
     /// Show this Rex tab, by the ID of its tile.
     ShowTab(Id),
+    /// Take the Rex app the owner looks at to this tab. Only ever asked on the machine the key was pressed on:
+    /// no other machine can send it.
+    /// With the number of the promise the keys made when they were drawn. A key from before the promise changed
+    /// moves nothing.
+    #[serde(skip)]
+    GoIn(Id, u64),
     /// Show the next machine.
     NextMachine,
     /// Show the one before.
@@ -169,6 +175,11 @@ pub(crate) fn of_group(facts: &Facts, verdict: Verdict) -> impl Iterator<Item = 
 
 impl Ask {
     /// What comes next is about another machine.
+    /// Whether it takes the owner to a tab.
+    pub(crate) const fn goes(&self) -> bool {
+        matches!(self, Self::ShowTab(_) | Self::GoIn(..) | Self::GoToTab(_))
+    }
+
     pub(crate) const fn switches(&self) -> bool {
         matches!(self, Self::NextMachine | Self::PreviousMachine)
     }

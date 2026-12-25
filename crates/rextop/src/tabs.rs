@@ -265,7 +265,9 @@ fn worker(agent: &Agent, now: i64) -> Worker {
     Worker {
         app: Name::fit(called(&agent.app)),
         doing,
-        minutes: known(agent.since).map(|since| u64::try_from((now - since) / 60).unwrap_or(0)),
+        // Minutes of the clock, not sixty seconds from each agent's own start. Two agents that changed twenty seconds
+        // apart are then a minute apart for good or never, so they can't trade places, and numbers, once a minute.
+        minutes: known(agent.since).map(|since| u64::try_from(now.div_euclid(60) - since.div_euclid(60)).unwrap_or(0)),
         says: Heard::fit(&agent.says),
         helpers: u32::try_from(agent.parts.values().filter(|part| part.as_str() == "working").count()).unwrap_or(u32::MAX),
         model: agent.model.as_ref().map(short),
@@ -291,14 +293,20 @@ pub fn board(reading: &Reading) -> Board {
         programs: u32::try_from(window.programs).unwrap_or(u32::MAX),
     };
     let tiles = reading.tabs.as_ref().map(|tabs| windows(reading, tabs).iter().map(tile).collect());
-    Board::new(Name::fit(&reading.name), reading.memory, tiles)
+    // A tab's use of the processor is said as a part of the machine's cores. Only this machine's are known here.
+    let here = reading.name == crate::collect::machine_name();
+    let cores = std::thread::available_parallelism().ok().filter(|_| here).and_then(|count| u32::try_from(count.get()).ok());
+    Board::new(Name::fit(&reading.name), reading.memory, tiles).cores(cores.unwrap_or(0))
 }
 
-/// The session and the tab behind a tile.
+/// The session and the tab behind a tile, and what the tab is called.
 #[must_use]
-pub fn place(reading: &Reading, tile: Id) -> Option<(String, String)> {
-    let tab = reading.tabs.as_ref()?.values().find(|tab| id(&tab.session, &tab.window) == tile)?;
-    Some((tab.session.clone(), tab.window.clone()))
+pub fn place(reading: &Reading, tile: Id) -> Option<(String, String, String)> {
+    let mut panes = reading.tabs.as_ref()?.values().filter(|tab| id(&tab.session, &tab.window) == tile).peekable();
+    let tab = *panes.peek()?;
+    // The name the tile shows: the first pane that has one.
+    let label = panes.map(|pane| &pane.label).find(|label| !label.is_empty()).unwrap_or(&tab.label);
+    Some((tab.session.clone(), tab.window.clone(), label.clone()))
 }
 
 /// A machine with every kind of tab, invented.
@@ -376,7 +384,7 @@ mod tests {
         let reading = sample();
         let board = board(&reading);
         assert_eq!(board.counts(), Some([1, 1, 1, 2, 1]));
-        let (session, window) = place(&reading, id("session:1", "window:3")).expect("a tab");
+        let (session, window, _) = place(&reading, id("session:1", "window:3")).expect("a tab");
         assert_eq!((session.as_str(), window.as_str()), ("session:1", "window:3"));
         assert_eq!(place(&reading, id("session:1", "window:gone")), None);
         // Two sessions may number their tabs alike. They are still two tabs.
@@ -384,8 +392,15 @@ mod tests {
         let other = Tab { session: "session:2".into(), window: "window:3".into(), label: "Elsewhere".into(), agent: None };
         two.tabs.as_mut().expect("tabs").insert("block:z".to_owned(), other);
         assert_ne!(id("session:1", "window:3"), id("session:2", "window:3"));
-        assert_eq!(place(&two, id("session:1", "window:3")), Some(("session:1".to_owned(), "window:3".to_owned())));
-        assert_eq!(place(&two, id("session:2", "window:3")), Some(("session:2".to_owned(), "window:3".to_owned())));
+        let found = |session: &str| place(&two, id(session, "window:3")).map(|(session, window, _)| (session, window));
+        assert_eq!(found("session:1"), Some(("session:1".to_owned(), "window:3".to_owned())));
+        assert_eq!(found("session:2"), Some(("session:2".to_owned(), "window:3".to_owned())));
+        // With the name of the tab, for the answer after a key.
+        assert_eq!(place(&two, id("session:2", "window:3")).map(|(.., name)| name).as_deref(), Some("Elsewhere"));
+        // A shell pane without a name can come before the agent's pane. The answer still names the tab as its tile does.
+        let shell = Tab { session: "session:2".into(), window: "window:3".into(), label: String::new(), agent: None };
+        two.tabs.as_mut().expect("tabs").insert("block:a".to_owned(), shell);
+        assert_eq!(place(&two, id("session:2", "window:3")).map(|(.., name)| name).as_deref(), Some("Elsewhere"));
         let mut silent = sample();
         silent.tabs = None;
         assert_eq!(super::board(&silent).counts(), None, "unknown tabs are not no tabs");
@@ -468,5 +483,14 @@ mod tests {
         assert!(super::text(&other).contains("Allow git push. not on Company: somebody else is signed in there. opus-9"));
         assert!(text.contains("\nFinished\n  Check invoices: Codex finished 7m ago. 0 MB, 0% CPU\n"), "{text}");
         assert!(text.contains("\nOther tabs\n  Development server: 1 program. 2.0 GB, 0% CPU"), "{text}");
+    }
+    #[test]
+    fn two_agents_never_trade_places_as_time_passes() {
+        // They began to work twenty seconds apart. Counted from each one's own start, they would be a minute apart
+        // for twenty seconds of every minute and level for forty, and trade places, and numbers, each time.
+        let begun = |since: i64| Agent { app: "codex".into(), state: "working".into(), since, ..Agent::default() };
+        let (early, late) = (begun(100_000), begun(100_020));
+        let apart: Vec<u64> = (100_030..100_400).map(|now| worker(&early, now).minutes.expect("known") - worker(&late, now).minutes.expect("known")).collect();
+        assert!(apart.iter().all(|minutes| *minutes == apart[0]), "{apart:?}");
     }
 }

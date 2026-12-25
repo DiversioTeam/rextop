@@ -80,8 +80,85 @@ its model and account, and the memory and processor use of everything the tab st
 nothing.
 
 In a terminal this is a screen that follows the agents as they speak. The arrows move between the
-tabs, `enter` opens everything about one, `g` shows it in Rex and `q` quits. Without a terminal, or
-with `--json` or `--machine`, it prints once, which takes a few seconds.
+tabs, `enter` opens everything about one and `q` quits. Without a terminal, or with `--json` or
+`--machine`, it prints once, which takes a few seconds.
+
+Nine tabs on screen carry a number, and the keys at the bottom say which numbers there are
+("1-7 go to tab", or "6 8-9" when the one in between is not on screen). Pressing a number takes you to that tab. `g` does the same for the tab under
+the cursor, also on a tab's own page. The screen says "Going to" and the name at once. `esc` or
+backspace leaves a tab's page. `w` puts the cursor on the next tab whose agent is on the wrong
+account, also when it is out of sight or in a closed group. It only picks: `g` goes. `h`, `j`, `k` and `l` move like the arrows, for keyboards without them.
+
+The first line says what the machine has free, what all tabs hold together, and which tab holds
+the most ("largest: 7 Api rate limits 2.4 GB"; the 7 is its key). Every group says what its tabs
+hold, with a bar: the group that holds the most is the full length. Sizes are in GB, so they
+read as one column; only a tab under 50 MB keeps its megabytes.
+
+`m` lists the same tabs by memory, the one that holds the most first, each with its size, a bar
+on one scale and what its agent is doing. Tabs in a closed group are in the list too. What
+could not be measured comes last, without a size. The list opens with the cursor on its first
+row, so `m` and then `g` go to the tab that holds the most. A tab keeps the number it has on
+the tiles, the cursor stays on its tab while rows move, and every other key works as on the
+tiles. `m` or `esc` leads back, with the cursor on the tab picked in the list. A row on the
+wrong account still says what its agent does ("working for 6m · Personal, not Company"). Rows stay where they are while sizes only tremble: a tab moves up when it is bigger by
+more than a fifth than one above it. The first row is the exception: it is always the tab the first line
+names as the largest.
+
+What a tab takes of the processor is said as a part of the machine ("1.8 of 16 cores"), in the
+list and on the tab's page ("1.8 of 16 cores, 11% of this machine"). The list's first line says
+what all tabs take together and which tab takes the most, with its number ("processor 2.9 of
+16 cores, most: 7 Api rate limits"). A tile says it only when it is news: an agent at work from a
+quarter of the machine, any other tab from half a core, which means something was left running.
+The page gives the figure however small, and says "Almost idle" only for what rounds to
+nothing. A tab where nothing runs has no figure. On another machine the number of its cores is
+not known, and the figure stands alone.
+
+Never more than six keys are named on the last line. Where it has no room for `m`, a line
+above it names the key. A key's age counts from when it was typed.
+
+When rextop runs in a Rex tab, the Rex app you are looking at goes there, also into another
+session, and the keys say "go to tab". From any other terminal Rex only puts the tab in front in
+its session, and the keys say "show in Rex". It is the same when two Rex apps are connected:
+rextop can't tell which one is yours.
+
+A key never reaches another tab than the one you read:
+
+- A tab gets a number when it first comes on screen and keeps it for as long as it is open,
+  wherever its tile moves and whatever you scroll to. When a tab starts to ask and jumps to the
+  top, every number still means the tab it meant.
+- A number also reaches its tab when the tab is out of sight or in a closed group. The screen
+  goes there with it.
+- The number of a tab that closed says "No 4 here. Arrows pick, g goes". For half a minute it is
+  given to no tab that doesn't wait for you.
+- A tab on screen that waits for you has a number. When all nine are taken it borrows one from a
+  tab that doesn't wait. Only when nine waiting tabs hold all the numbers does a tenth have none.
+- A number that meant another tab before first says which tab it means now, for half a minute
+  from when it changed hands ("9 is now Release notes. Press 9 again"). The same number again
+  goes there, once the words have been on screen long enough to read: a key held down is no
+  answer. Once asked, the question has no time limit and is owed its answer, also when the half
+  minute ends meanwhile. It is taken back when the number changes hands again.
+- `g` goes only to a tab the cursor was drawn on, or whose page was on screen. When the cursor's
+  own tab closes, or keys arrive faster than the screen is drawn, the first `g` only names the
+  tab the cursor is on now ("Now on Docs cleanup. Press g again").
+- One tab at a time. Keys pressed while Rex is busy with one are not all carried out: the last
+  of them decides, and a key Rex could not get to within half a second is dropped and said so.
+- A key acts on the screen that was there when you typed it. A key typed while the screen was
+  changing what that key means, or with a new terminal size, or one the screen could not get to
+  for half a second, moves nothing: "Screen changed. Press that key again".
+- A key does what the keys on screen said when you pressed it. Inside Rex it moves only the one
+  app the keys promised on that screen. If that app is gone, another one took its place, a
+  second one connected, or Rex needs more than half a second to say which app is here, nothing
+  moves and the screen says so. Rex is then given one second to move the app. No other machine
+  can ask for an app to move here.
+- With the cursor on a tab that has no number, a line above the keys says how to get into it
+  ("g goes to Payments refactor"). The keys at the bottom are never more than six; `w` is named
+  on the line that says a tab on the wrong account is out of sight ("↓ 14 more · w 1 on the
+  wrong account"), and in the list where a row has no room to say it.
+- When Rex gives no answer for a moment, nothing counts as closed: the cursor and an open page
+  are where they were when the tabs are back.
+- What the screen says after a key stays for six seconds, on a line of its own where one is
+  free.
+- On a terminal smaller than 38 by 20 the screen is cut off, so these keys do nothing.
 
 ### `rextop brief [--machine NAME]`
 

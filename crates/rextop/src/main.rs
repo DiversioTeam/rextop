@@ -169,6 +169,9 @@ fn open() -> Result<(), Failure> {
     Ok(result?)
 }
 
+/// How often to ask Rex which app is looking. One short question, and the keys promise what is true now.
+const REACH_EVERY: Duration = Duration::from_secs(15);
+
 /// How long to wait for more news before showing it. Agents often say several things at once.
 const GATHER: Duration = Duration::from_millis(150);
 
@@ -209,10 +212,22 @@ fn watch() -> Result<(), Failure> {
         }
     });
     let shown = latest.clone();
+    // Whether the app the owner looks at can go to a tab. It can change: an app connects, a second one joins.
+    // Asked beside the screen, because Rex can be slow to answer and the screen must not wait for it.
+    let (known, first) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        loop {
+            rextop::command::promise();
+            known.send(()).unwrap_or_default();
+            std::thread::sleep(REACH_EVERY);
+        }
+    });
+    // Rex usually answers at once, and then the first screen already has the right keys. A slow Rex is not waited for.
+    first.recv_timeout(Duration::from_millis(300)).unwrap_or_default();
     let board = move || {
         loop {
             if let Some(board) = shown.board() {
-                return board;
+                return board.promise(rextop::command::reach());
             }
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -249,9 +264,26 @@ fn run(words: &[String]) -> Result<(), Failure> {
         "machines" => machines(options.json)?,
         "sample" if options.tabs => {
             needs_screen()?;
-            let answer = |_: Ask, _: Name| Some(Reply { note: words!(Fact, "This is sample data, so nothing happens"), copy: None });
             let began = std::time::Instant::now();
-            return Ok(look::watch(Duration::from_secs(1), std::sync::mpsc::channel(), move || sample::board_after(began.elapsed().as_secs()), answer)?);
+            // Invented tabs can't be gone to. Naming the tab shows that the key meant the right one.
+            let answer = move |ask: Ask, _: Name| {
+                let board = sample::board_after(began.elapsed().as_secs());
+                let note = match ask {
+                    Ask::ShowTab(id) | Ask::GoIn(id, _) => match board.name_of(id) {
+                        // The name first: it is what must be left when a narrow screen cuts the line.
+                        Some(name) => words!(Fact, "Rex would go to {}", name),
+                        None => words!(Fact, "That tab is gone"),
+                    },
+                    _ => words!(Fact, "This is sample data, so nothing happens"),
+                };
+                Some(Reply { note, copy: None })
+            };
+            return Ok(look::watch(
+                Duration::from_secs(1),
+                std::sync::mpsc::channel(),
+                move || sample::board_after(began.elapsed().as_secs()).reach(true),
+                answer,
+            )?);
         }
         "sample" => {
             needs_screen()?;

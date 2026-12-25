@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use crate::accounts::Accounts;
 use crate::brief::{brief, report};
-use crate::command::Rex;
+use crate::command::{Promised, Rex};
 use crate::history::{Past, folder, open};
 use crate::judge::{Judged, Source, UNTOUCHED, judge};
 use crate::models::Models;
@@ -55,11 +55,112 @@ fn now() -> i64 {
     jiff::Timestamp::now().as_second()
 }
 
+/// How the owner got to a tab.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Went {
+    /// The app they are looking at went there.
+    There,
+    /// Rex put the tab in front in its session. From another terminal that is all it can do.
+    InFront,
+    /// The same inside Rex, where more than one app is connected and none can be told to be theirs.
+    Unsure,
+}
+
+/// Why a key did not take the owner to a tab.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Missed {
+    /// The app the keys promised is gone or no longer the only one.
+    NoApp,
+    /// Rex took so long to say which app is here that the owner may be somewhere else by now.
+    Slow,
+    /// Rex refused.
+    Failed,
+    /// The key came from a screen whose promise another screen has replaced since.
+    Stale,
+}
+
+/// How long Rex may take to say which app is here. After that the owner may have gone on by hand, and a tab
+/// that opens under their fingers takes what they type. A key is at most half a second old before this, counted
+/// from when it was typed, so Rex is asked to move the app within a second of its key or not at all, and has one
+/// second to do it.
+const PATIENCE: Duration = Duration::from_millis(500);
+
+/// Takes the owner to a tab, the way the key on screen said it would. "Go to tab" moves the app the keys promised,
+/// also into another session, and nothing else: when that app is gone or no longer the only one, putting the tab in
+/// front for everybody in that session is not what the key said. "Show in Rex" puts the tab in front in its session.
+fn go(keys: Keys, session: &str, window: &str) -> Result<Went, Missed> {
+    let asked = Instant::now();
+    let number = if let Keys::GoIn(number) = keys { Some(number) } else { None };
+    let promised = number.map(crate::command::promised);
+    // Rex said in so many words that the promised app is not the one app here.
+    let broken = promised == Some(Promised::NotHere);
+    let inside = std::env::var("REX_BLOCK").is_ok_and(|block| !block.is_empty());
+    let ran = |done: Option<Vec<u8>>, went| done.map(|_| went).ok_or(Missed::Failed);
+    match route(keys, promised, inside, asked.elapsed()) {
+        Route::App(app) => ran(Rex::ShowIn(&app, session, window).run(), Went::There),
+        Route::Nothing(missed) => {
+            // The keys on screen promised too much. They stop at once, and Rex is not asked again on the way: the
+            // owner is told first. Only the promise this key's screen made is taken back, and only when Rex
+            // answered in time: a slow answer breaks nothing, and a newer promise is none of this key's business.
+            if let (Missed::NoApp, true, Some(number)) = (missed, broken, number) {
+                crate::command::forget(number);
+            }
+            Err(missed)
+        }
+        Route::Front(went) => ran(Rex::Show(session, window).run(), went),
+    }
+}
+
+/// What the key on screen said it does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Keys {
+    /// "Go to tab": the app the owner looks at goes there. With the number of the promise its screen made.
+    GoIn(u64),
+    /// "Show in Rex": the tab comes to the front in its session.
+    Show,
+}
+
+impl Keys {
+    /// Only "go to tab" ever moves an app.
+    const fn of(ask: &Ask) -> Self {
+        match ask {
+            Ask::GoIn(_, number) => Self::GoIn(*number),
+            _ => Self::Show,
+        }
+    }
+}
+
+/// What a key on the tiles may ask Rex for.
+#[derive(Debug, PartialEq, Eq)]
+enum Route {
+    /// This app goes to the tab.
+    App(String),
+    /// Nothing is moved, and why.
+    Nothing(Missed),
+    /// The tab is put in front in its session.
+    Front(Went),
+}
+
+/// `took` is how long Rex needed to say which app is here.
+fn route(keys: Keys, promised: Option<Promised>, inside: bool, took: Duration) -> Route {
+    match (keys, promised) {
+        (Keys::Show, _) => Route::Front(if inside { Went::Unsure } else { Went::InFront }),
+        // Another screen has made another promise since. Nothing was slow and nothing broke.
+        (Keys::GoIn(_), Some(Promised::Newer)) => Route::Nothing(Missed::Stale),
+        // Rex was asked and took too long, whatever it said or didn't say in the end.
+        (Keys::GoIn(_), Some(Promised::Same(_) | Promised::NotHere)) if took > PATIENCE => Route::Nothing(Missed::Slow),
+        (Keys::GoIn(_), Some(Promised::Same(app))) => Route::App(app),
+        (Keys::GoIn(_), _) => Route::Nothing(Missed::NoApp),
+    }
+}
+
 /// What this machine is called.
 #[must_use]
 pub fn machine_name() -> String {
-    let name = sysinfo::System::host_name().unwrap_or_default();
-    name.split('.').next().unwrap_or_default().to_owned()
+    // Read once. A laptop's name can change with the network, and the screen keeps its place by this name.
+    static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let read = || sysinfo::System::host_name().unwrap_or_default().split('.').next().unwrap_or_default().to_owned();
+    NAME.get_or_init(read).clone()
 }
 
 impl Collector {
@@ -335,12 +436,12 @@ impl Latest {
         Some(Place { session: tab.session, window: tab.window })
     }
 
-    fn show_tile(&self, id: look::Id) -> Option<Place> {
+    fn show_tile(&self, keys: Keys, id: look::Id) -> Result<(Place, Went, look::Title), Missed> {
         let latest = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let (session, window) = tabs::place(&latest.as_ref()?.0, id)?;
+        let (session, window, label) = latest.as_ref().and_then(|latest| tabs::place(&latest.0, id)).ok_or(Missed::Failed)?;
         drop(latest);
-        Rex::Show(&session, &window).run()?;
-        Some(Place { session, window })
+        let went = go(keys, &session, &window)?;
+        Ok((Place { session, window }, went, look::Title::fit(&label)))
     }
 
     /// Does what the owner asked for, and says how it went. With the tab that should now be on screen.
@@ -355,10 +456,20 @@ impl Latest {
                 Some(place) => (say(words!(Fact, "New tab on {}. It will ask you before changing anything", here)), Some(place)),
                 None => (say(words!(Fact, "Rex could not open a new tab on {}", here)), None),
             },
-            Ask::ShowTab(id) => match self.show_tile(*id) {
-                Some(place) => (say(words!(Fact, "Rex on {} is showing that tab", here)), Some(place)),
-                None => (say(words!(Fact, "Rex could not show that tab on {}", here)), None),
+            // From the tiles, on this machine.
+            Ask::ShowTab(id) | Ask::GoIn(id, _) => match self.show_tile(Keys::of(ask), *id) {
+                // The owner is in that tab now, and reads this on the way back.
+                // With its name: they may have pressed the number of another tab than they meant.
+                Ok((place, Went::There, name)) => (say(words!(Fact, "You went to {}", name.as_str())), Some(place)),
+                Ok((place, Went::InFront, _)) => (say(words!(Fact, "In front in Rex on {}. Inside Rex this key takes you there", here)), Some(place)),
+                Ok((place, Went::Unsure, _)) => (say(words!(Fact, "In front in Rex on {}. Rex can't tell which app is yours", here)), Some(place)),
+                Err(Missed::NoApp) => (say(words!(Fact, "Nothing moved. Rex can't tell which app is yours now")), None),
+                Err(Missed::Slow) => (say(words!(Fact, "Rex was slow, so that key was dropped")), None),
+                Err(Missed::Stale) => (say(words!(Fact, "Screen changed. Press that key again")), None),
+                Err(Missed::Failed) => (say(words!(Fact, "Rex could not go to that tab on {}", here)), None),
             },
+            // From the list, also for a viewer on another machine: only ever in front. Which app is theirs is for
+            // their own machine to find out.
             Ask::GoToTab(id) => match self.show(*id) {
                 Some(place) => (say(words!(Fact, "Rex on {} is showing that tab", here)), Some(place)),
                 None => (say(words!(Fact, "Rex could not show that tab on {}", here)), None),
@@ -376,6 +487,43 @@ impl Latest {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_key_moves_the_promised_app_or_nothing() {
+        let quick = Duration::from_millis(40);
+        let same = || Some(Promised::Same("client:7".into()));
+        // The keys said "go to tab", and the one app is still here: that app goes, and no other.
+        assert_eq!(route(Keys::GoIn(1), same(), true, quick), Route::App("client:7".into()));
+        // The app that was promised is gone, or a second one joined. Putting the tab in front for everybody in
+        // that session is not what the key said, so nothing happens.
+        assert_eq!(route(Keys::GoIn(1), Some(Promised::NotHere), true, quick), Route::Nothing(Missed::NoApp));
+        // The promise was taken back after the keys were drawn. They still said "go to tab", so nothing else moves.
+        assert_eq!(route(Keys::GoIn(1), Some(Promised::Nothing), true, quick), Route::Nothing(Missed::NoApp));
+        assert_eq!(route(Keys::GoIn(1), Some(Promised::Nothing), false, quick), Route::Nothing(Missed::NoApp));
+        // Another screen made another promise since. This key moves nothing, and that is said as what it is.
+        assert_eq!(route(Keys::GoIn(1), Some(Promised::Newer), true, quick), Route::Nothing(Missed::Stale));
+        // Rex took too long to say which app is here. The owner may type somewhere else by now.
+        assert_eq!(route(Keys::GoIn(1), same(), true, Duration::from_secs(4)), Route::Nothing(Missed::Slow));
+        assert_eq!(route(Keys::GoIn(1), same(), true, Duration::from_millis(700)), Route::Nothing(Missed::Slow));
+        // Also when it gave no answer at all: that is slow, not "another app is here".
+        assert_eq!(route(Keys::GoIn(1), Some(Promised::NotHere), true, Duration::from_millis(700)), Route::Nothing(Missed::Slow));
+        // Only the ask that the keys "go to tab" send may move an app.
+        assert_eq!(Keys::of(&Ask::GoIn(look::Id(3), 7)), Keys::GoIn(7));
+        for other in [Ask::ShowTab(look::Id(3)), Ask::GoToTab(look::Id(3)), Ask::NextMachine] {
+            assert_eq!(Keys::of(&other), Keys::Show);
+        }
+        // The keys said "show in Rex", whatever was promised meanwhile.
+        assert_eq!(route(Keys::Show, None, false, quick), Route::Front(Went::InFront));
+        assert_eq!(route(Keys::Show, None, true, quick), Route::Front(Went::Unsure));
+        assert_eq!(route(Keys::Show, same(), true, quick), Route::Front(Went::Unsure));
+    }
+
+    #[test]
+    fn no_other_machine_can_ask_to_move_an_app() {
+        // "Go to tab" is for the machine the key was pressed on. What arrives from elsewhere can't even be read as it.
+        assert!(serde_json::from_value::<Ask>(serde_json::json!({"ShowTab": 3})).is_ok());
+        assert!(serde_json::from_value::<Ask>(serde_json::json!({"GoIn": [3, 1]})).is_err());
+    }
     use crate::reading::Agent;
 
     #[test]

@@ -1,73 +1,73 @@
 
-  atlas  ● 30 GB free of 62.5
+  atlas  ● 30 GB free of 62.5   tabs 12.7 GB   largest: 7 Api rate limits 2.4 GB
 
-  Needs you  3
-  ▌ Login page copy              2h   ▌ Billing webhooks            12m   ▌ Search reindex               3m
+  Needs you  3 · 2.3 GB           ━━━━━
+  1 Login page copy              2h   2 Billing webhooks            12m   3 Search reindex               3m
   ▌ Stopped on an error               ▌ Allow: run the migration on       ▌ Allow: git push
   ▌ Company · Claude sonnet-9         ▌ staging                           ▌ Personal · Codex gpt-9
-  ▌ shop-web                 410 MB   ▌ Company · Claude opus-9  1.2 GB   ▌ notes                    640 MB
+  ▌ shop-web                 0.4 GB   ▌ Company · Claude opus-9  1.2 GB   ▌ notes                    0.6 GB
 
-  Finished  2
-  ▌ Docs cleanup                 8m   ▌ Invoice export              25m
+  Finished  2 · 0.7 GB            ━╸
+  4 Docs cleanup                 8m   5 Invoice export              25m
   ▌ Rewrote the install guide         ▌ No summary
   ▌ Company · Claude sonnet-9         ▌ Personal · Pi gpt-9
-  ▌ handbook                 380 MB   ▌ billing                  290 MB
+  ▌ handbook                 0.4 GB   ▌ billing                  0.3 GB
 
-  Working  3
-  █ Flaky test hunt              6m   ▌ Api rate limits             41m   ▌ Schema review               19m
+  Working  3 · 4.4 GB             ━━━━━━━━━━
+  6 Flaky test hunt              6m   7 Api rate limits             41m   8 Schema review               19m
   █ Reading 14 files                  ▌ Running the test suite            ▌ Comparing the two migrations
   █ Personal, not Company             ▌ Company · Claude opus-9 high      ▌ Company · Codex gpt-9 high
-  █ Codex gpt-9 high         1.1 GB   ▌ shop-api · 1.8 cores     2.4 GB   ▌ shop-api · 4% of a core  900 MB
+  █ Codex gpt-9 high         1.1 GB   ▌ shop-api                 2.4 GB   ▌ shop-api                 0.9 GB
 
-  Quiet  5 · 3.1 GB  ▾
-  ▌ Trip planning               11h   ▌ Release notes               29h   ▌ Payments refactor            2d
-  ▌ Personal · Claude …      610 MB   ▌ Company · Claude …       240 MB   ▌ Company · Claude opus-9  1.9 GB
+  Quiet  5 · 3.1 GB  ▾            ━━━━━━━
+  9 Trip planning               11h   ▌ Release notes               29h   ▌ Payments refactor            2d
+  ▌ Personal · opus-9        0.6 GB   ▌ Company · sonnet-9       0.2 GB   ▌ Company · Claude opus-9  1.9 GB
 
   ▌ Old spike                    3d   ▌ Design tokens                4d
-  ▌ Antigravity · nothing running     ▌ Personal · Codex gpt-9   330 MB
+  ▌ Antigravity · nothing running     ▌ Personal · Codex gpt-9   0.3 GB
 
-  Other tabs  4 · 2.3 GB  ▸
-
-
+  Other tabs  4 · 2.3 GB  ▸       ━━━━━
 
 
-  arrows move   enter details   g show in Rex   q quit
+
+
+  1-9 show in Rex   arrows pick   g show   enter details   m memory   q quit
 
 === colors ===
 
-  .....  G GG GG GGGG dd dddd
+  .....  G GG GG GGGG dd dddd   dddd .... ..   dddddddd . ... .... ...... ... ..
 
-  AAAAA AAA  d
+  AAAAA AAA  d d ddd dd           AAAAA
   A ..... .... ....              ..   A ....... ........            ...   A ...... .......               ..
   A AAAAAAA AA AA AAAAA               A ...... ... ... ......... ..       A ...... ... ....
   A ddddddd d dddddd dddddddd         A .......                           A dddddddd d ddddd ddddd
   A dddddddd                 ddd dd   A ddddddd d dddddd dddddd  ddd dd   A ddddd                    ddd dd
 
-  GGGGGGGG  d
+  GGGGGGGG  d d ddd dd            GG
   G .... .......                 dd   G ....... ......              ddd
   G ....... ... ....... .....         G dd ddddddd
   G ddddddd d dddddd dddddddd         G dddddddd d dd ddddd
   G dddddddd                 ddd dd   G ddddddd                  ddd dd
 
-  BBBBBBB  d
+  BBBBBBB  d d ddd dd             BBBBBBBBBB
   B ..... .... ....              ..   B ... .... ......             ddd   B ...... ......               ddd
   B ....... .. .....                  B ....... ... .... .....            B ......... ... ... ..........
   B ......... ... .......             B ddddddd d dddddd dddddd dddd      B ddddddd d ddddd ddddd dddd
-  B ..... ..... ....         ... ..   B dddddddd d ddd ddddd     ddd dd   B dddddddd d dd dd d dddd  ddd dd
+  B ..... ..... ....         ... ..   B dddddddd                 ... ..   B dddddddd                 ddd dd
 
-  ddddd  d d ddd dd  d
+  ddddd  d d ddd dd  d            ddddddd
   d .... ........               ddd   d ....... .....               ddd   d ........ ........            dd
-  d dddddddd d dddddd d      ddd dd   d ddddddd d dddddd d       ddd dd   d ddddddd d dddddd dddddd  ddd dd
+  d dddddddd d dddddd        ddd dd   d ddddddd d dddddddd       ddd dd   d ddddddd d dddddd dddddd  ddd dd
 
   d ... .....                    dd   d ...... ......                dd
   d ddddddddddd d ddddddd ddddddd     d dddddddd d ddddd ddddd   ddd dd
 
-  ddddd dddd  d d ddd dd  d
+  ddddd dddd  d d ddd dd  d       ddddd
 
 
 
 
-  ...... dddd   ..... ddddddd   . dddd dd ddd   . dddd
+  ... dddd dd ddd   ...... dddd   . dddd   ..... ddddddd   . dddddd   . dddd
 
 === tiles ===
 
@@ -86,7 +86,7 @@
   tttttttttttttttttttttttttttttttttt  tttttttttttttttttttttttttttttttttt
 
 
-  ppPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP  tttttttttttttttttttttttttttttttttt  tttttttttttttttttttttttttttttttttt
+  ttPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP  tttttttttttttttttttttttttttttttttt  tttttttttttttttttttttttttttttttttt
   pppppppppppppppppppppppppppppppppp  tttttttttttttttttttttttttttttttttt  tttttttttttttttttttttttttttttttttt
   pppppppppppppppppppppppppppppppppp  tttttttttttttttttttttttttttttttttt  tttttttttttttttttttttttttttttttttt
   pppppppppppppppppppppppppppppppppp  tttttttttttttttttttttttttttttttttt  tttttttttttttttttttttttttttttttttt
