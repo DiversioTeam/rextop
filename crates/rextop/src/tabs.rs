@@ -265,7 +265,9 @@ fn worker(agent: &Agent, now: i64) -> Worker {
     Worker {
         app: Name::fit(called(&agent.app)),
         doing,
-        minutes: known(agent.since).map(|since| u64::try_from((now - since) / 60).unwrap_or(0)),
+        // Minutes of the clock, not sixty seconds from each agent's own start. Two agents that changed twenty seconds
+        // apart are then a minute apart for good or never, so they can't trade places, and numbers, once a minute.
+        minutes: known(agent.since).map(|since| u64::try_from(now.div_euclid(60) - since.div_euclid(60)).unwrap_or(0)),
         says: Heard::fit(&agent.says),
         helpers: u32::try_from(agent.parts.values().filter(|part| part.as_str() == "working").count()).unwrap_or(u32::MAX),
         model: agent.model.as_ref().map(short),
@@ -468,5 +470,14 @@ mod tests {
         assert!(super::text(&other).contains("Allow git push. not on Company: somebody else is signed in there. opus-9"));
         assert!(text.contains("\nFinished\n  Check invoices: Codex finished 7m ago. 0 MB, 0% CPU\n"), "{text}");
         assert!(text.contains("\nOther tabs\n  Development server: 1 program. 2.0 GB, 0% CPU"), "{text}");
+    }
+    #[test]
+    fn two_agents_never_trade_places_as_time_passes() {
+        // They began to work twenty seconds apart. Counted from each one's own start, they would be a minute apart
+        // for twenty seconds of every minute and level for forty, and trade places, and numbers, each time.
+        let begun = |since: i64| Agent { app: "codex".into(), state: "working".into(), since, ..Agent::default() };
+        let (early, late) = (begun(100_000), begun(100_020));
+        let apart: Vec<u64> = (100_030..100_400).map(|now| worker(&early, now).minutes.expect("known") - worker(&late, now).minutes.expect("known")).collect();
+        assert!(apart.iter().all(|minutes| *minutes == apart[0]), "{apart:?}");
     }
 }
