@@ -58,7 +58,7 @@ fn is_whole(id: &Value) -> bool {
 #[derive(Clone, Debug, PartialEq)]
 enum Said {
     /// What the agent itself is doing now, or `None` when it left.
-    Agent(Option<Agent>),
+    Agent(Option<Box<Agent>>),
     /// The state of one of its helpers, or `None` when that one left.
     Part(String, Option<String>),
 }
@@ -84,7 +84,7 @@ impl Heard {
         }
         let (block, body) = (text(&event["payload"], "block_id"), &event["payload"]["payload"]);
         match event["payload"]["name"].as_str() {
-            Some("program_status_changed") if is_whole(&body["id"]) => self.say(block, Said::Agent(Some(agent(&body["record"])))),
+            Some("program_status_changed") if is_whole(&body["id"]) => self.say(block, Said::Agent(Some(Box::new(agent(&body["record"]))))),
             Some("program_status_changed") => self.say(block, Said::Part(text(body, "id"), Some(text(&body["record"], "state")))),
             Some("program_status_removed") if list(body, "ids").any(is_whole) => self.say(block, Said::Agent(None)),
             Some("program_status_removed") => {
@@ -106,7 +106,7 @@ impl Heard {
             && *last == block
             && same(before, new)
         {
-            *before = new.clone();
+            before.clone_from(new);
             return;
         }
         self.said.push((block, said));
@@ -195,10 +195,10 @@ fn apply(tabs: &mut BTreeMap<String, Tab>, said: Vec<(String, Said)>) -> Vec<Str
             Said::Agent(None) => tab.agent = None,
             Said::Agent(Some(new)) => {
                 tab.agent = Some(match tab.agent.take() {
-                    Some(before) if same(&before, &new) => Agent { resume: before.resume, folder: before.folder, parts: before.parts, ..new },
+                    Some(before) if same(&before, &new) => Agent { resume: before.resume, folder: before.folder, parts: before.parts, ..*new },
                     _ => {
                         changed.insert(block);
-                        new
+                        *new
                     }
                 });
             }
@@ -351,7 +351,7 @@ mod tests {
         heard.line(&line("bell", "{}"));
         let working = Agent { app: "codex".into(), state: "working".into(), since: 60, ..Agent::default() };
         let part = |state: Option<&str>| ("b".to_owned(), Said::Part("part".to_owned(), state.map(str::to_owned)));
-        assert_eq!(heard.said, [("b".to_owned(), Said::Agent(Some(working))), part(Some("done"))], "a part doesn't speak for the whole");
+        assert_eq!(heard.said, [("b".to_owned(), Said::Agent(Some(Box::new(working)))), part(Some("done"))], "a part doesn't speak for the whole");
         heard.line(&line("program_status_removed", r#"{"ids":["part"]}"#));
         assert_eq!(heard.said.last(), Some(&part(None)));
         heard.line(&line("program_status_removed", r#"{"ids":[""]}"#));
@@ -367,7 +367,7 @@ mod tests {
     }
 
     fn said(block: &str, app: &str, pid: u32) -> (String, Said) {
-        (block.to_owned(), Said::Agent(Some(Agent { app: app.into(), state: "done".into(), pid, ..Agent::default() })))
+        (block.to_owned(), Said::Agent(Some(Box::new(Agent { app: app.into(), state: "done".into(), pid, ..Agent::default() }))))
     }
 
     fn left(block: &str) -> (String, Said) {
