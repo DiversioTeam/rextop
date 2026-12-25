@@ -102,7 +102,9 @@ impl Collector {
         let latest =
             self.latest.0.lock().unwrap_or_else(PoisonError::into_inner).clone().filter(|_| self.programs.is_some_and(|when| when.elapsed() < PROGRAMS_EVERY));
         let reading = match latest {
-            Some((last, _)) if last.temp.is_some() => {
+            // The temporary files are read on the side, so a reading without them is asked for again. For the tabs alone
+            // they are never read, and there is nothing to wait for.
+            Some((last, _)) if last.temp.is_some() || self.tabs_only => {
                 let (memory, swap_kb) = self.processes.memory();
                 Reading { memory, swap_kb, now: now(), ..last }
             }
@@ -164,10 +166,34 @@ impl Collector {
         }
     }
 
+    /// For the screen with the tabs: rings when an agent says something new, so the screen doesn't wait for the next
+    /// reading. The temporary files are left alone, and nothing goes into the history.
+    pub fn ring(&mut self, bell: mpsc::Sender<()>) {
+        (self.tabs.bell, self.tabs_only) = (Some(bell), true);
+    }
+
+    /// Takes in what the agents said since the last reading. The programs are not read again, so this is cheap enough
+    /// to do whenever an agent speaks.
+    pub fn hear(&mut self) {
+        let Some((mut reading, judged)) = self.latest.0.lock().unwrap_or_else(PoisonError::into_inner).clone() else {
+            self.collect();
+            return;
+        };
+        let (rex_started, mut tabs) = self.tabs.read();
+        if let Some(tabs) = &mut tabs {
+            sessions::add_missing(tabs, &reading.processes);
+            self.describe(tabs, &reading.processes);
+        }
+        (reading.now, reading.rex_started, reading.tabs) = (now(), rex_started, tabs);
+        *self.latest.0.lock().unwrap_or_else(PoisonError::into_inner) = Some((reading, judged));
+    }
+
     /// One reading right now, without waiting for the temporary files. Enough for the tabs.
     pub fn once(&mut self) {
+        let before = self.tabs_only;
         (self.programs, self.tabs_only) = (None, true);
         self.collect();
+        self.tabs_only = before;
     }
 
     fn read(&mut self) -> Reading {
@@ -254,6 +280,12 @@ impl Latest {
             .map(|(reading, judged)| judged.facts.clone().heard(u64::try_from((now() - reading.now) / 60).unwrap_or(0)))
     }
 
+    /// Every tab, for the screen.
+    #[must_use]
+    pub fn board(&self) -> Option<look::Board> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map(|(reading, _)| tabs::board(reading))
+    }
+
     /// What is known, once everything has been looked at.
     #[must_use]
     pub fn text(&self, look: Look) -> Option<String> {
@@ -303,6 +335,14 @@ impl Latest {
         Some(Place { session: tab.session, window: tab.window })
     }
 
+    fn show_tile(&self, id: look::Id) -> Option<Place> {
+        let latest = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let (session, window) = tabs::place(&latest.as_ref()?.0, id)?;
+        drop(latest);
+        Rex::Show(&session, &window).run()?;
+        Some(Place { session, window })
+    }
+
     /// Does what the owner asked for, and says how it went. With the tab that should now be on screen.
     #[must_use]
     pub fn answer(&self, ask: &Ask) -> (Reply, Option<Place>) {
@@ -314,6 +354,10 @@ impl Latest {
             Ask::Start(agent, scope) => match self.start(*agent, scope) {
                 Some(place) => (say(words!(Fact, "New tab on {}. It will ask you before changing anything", here)), Some(place)),
                 None => (say(words!(Fact, "Rex could not open a new tab on {}", here)), None),
+            },
+            Ask::ShowTab(id) => match self.show_tile(*id) {
+                Some(place) => (say(words!(Fact, "Rex on {} is showing that tab", here)), Some(place)),
+                None => (say(words!(Fact, "Rex could not show that tab on {}", here)), None),
             },
             Ask::GoToTab(id) => match self.show(*id) {
                 Some(place) => (say(words!(Fact, "Rex on {} is showing that tab", here)), Some(place)),

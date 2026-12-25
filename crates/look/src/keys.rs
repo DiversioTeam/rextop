@@ -28,6 +28,10 @@ pub enum Key {
     Next,
     /// The one before.
     Previous,
+    /// Move left, among the tabs.
+    Left,
+    /// Move right, among the tabs.
+    Right,
     /// A letter or number.
     Char(char),
 }
@@ -65,6 +69,8 @@ pub enum Ask {
     CopyBrief(Scope),
     /// Show the Rex tab of this item.
     GoToTab(Id),
+    /// Show this Rex tab, by the ID of its tile.
+    ShowTab(Id),
     /// Show the next machine.
     NextMachine,
     /// Show the one before.

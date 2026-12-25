@@ -16,7 +16,7 @@ const BAR: u64 = 10;
 /// Width of the list on a wide screen.
 const LIST: usize = 82;
 
-type Hint = (&'static str, &'static str);
+pub(crate) type Hint = (&'static str, &'static str);
 /// Never more than six.
 const LIST_KEYS: [Hint; 6] = [("space", "mark"), ("enter", "open"), ("c", "clean up"), ("h", "history"), ("tab", "machine"), ("q", "quit")];
 
@@ -29,7 +29,7 @@ const fn name_and_tone(verdict: Verdict) -> (&'static str, Tone) {
 }
 
 /// A colored dot always comes with words.
-fn health(state: Health, free: &str) -> (Tone, String) {
+pub(crate) fn health(state: Health, free: &str) -> (Tone, String) {
     match state {
         Health::Fine => (Tone::Done, format!("{free} free")),
         Health::Tight => (Tone::Unsure, format!("Tight, {free} free")),
@@ -38,7 +38,7 @@ fn health(state: Health, free: &str) -> (Tone, String) {
     }
 }
 
-fn span(minutes: u64) -> String {
+pub(crate) fn span(minutes: u64) -> String {
     match minutes {
         0..60 => format!("{minutes}m"),
         60..2880 => format!("{}h", minutes / 60),
@@ -46,12 +46,12 @@ fn span(minutes: u64) -> String {
     }
 }
 
-fn size(mb: u64) -> String {
+pub(crate) fn size(mb: u64) -> String {
     if mb >= 1000 { format!("{}.{} GB", (mb + 50) / 1000, (mb + 50) % 1000 / 100) } else { format!("{mb} MB") }
 }
 
 /// Free memory changes all the time, so its decimals are noise.
-fn about(mb: u64) -> String {
+pub(crate) fn about(mb: u64) -> String {
     if mb >= 10_000 { format!("{} GB", (mb + 500) / 1000) } else { size(mb) }
 }
 
@@ -64,7 +64,7 @@ fn bar(value: u64, longest: u64, cells: u64) -> String {
     "━".repeat(halves / 2) + if halves % 2 == 1 { "╸" } else { "" }
 }
 
-fn wrap(text: &str, width: usize) -> Vec<String> {
+pub(crate) fn wrap(text: &str, width: usize) -> Vec<String> {
     let (mut lines, mut line) = (vec![], String::new());
     for word in text.split_whitespace() {
         if !line.is_empty() && line.width() + 1 + word.width() > width {
@@ -73,13 +73,28 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
         if !line.is_empty() {
             line.push(' ');
         }
-        line.push_str(&cut(word, width));
+        // A word longer than a line goes on, on the next one. A folder breaks after a slash where it can: its end is
+        // what tells two folders apart, so nothing of it is dropped.
+        let mut word = word;
+        while word.width() > width && width > 1 {
+            let mut end = 0;
+            for (at, letter) in word.char_indices() {
+                if word[..at + letter.len_utf8()].width() > width {
+                    break;
+                }
+                end = at + letter.len_utf8();
+            }
+            let end = word[..end].rfind('/').filter(|slash| *slash > 0).map_or(end, |slash| slash + 1).max(1);
+            lines.push(word[..end].to_owned());
+            word = &word[end..];
+        }
+        line.push_str(word);
     }
     lines.push(line);
     lines
 }
 
-fn hints(keys: &[Hint], width: usize) -> Line {
+pub(crate) fn hints(keys: &[Hint], width: usize) -> Line {
     let mut line = Line::default();
     for (key, does) in keys {
         let gap = if line.width() == 0 { "  " } else { "   " };
@@ -109,7 +124,7 @@ fn meter(memory: Memory, holds: [u64; 3], width: usize) -> Line {
 }
 
 /// How much there is in all, after how much is free.
-fn of_total(memory: Memory, state: &str) -> String {
+pub(crate) fn of_total(memory: Memory, state: &str) -> String {
     let total = size(memory.total_mb);
     format!(" of {}", if state.contains(" GB") { total.trim_end_matches(" GB") } else { &total })
 }

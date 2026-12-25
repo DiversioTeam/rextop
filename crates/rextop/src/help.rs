@@ -46,9 +46,11 @@ Example: rextop status --machine studio --json",
         "tabs",
         "rextop tabs [--machine NAME] [--json]",
         "Every tab in Rex, whoever has the next move first: agents that need you, then finished, working
-and quiet ones, then tabs without an agent. For each agent: what it says it is doing, since when,
-its model, and the account it runs on if you named your accounts. With the memory and the
-processor use of everything the tab started. Takes a few seconds. Changes nothing.
+and quiet ones, then tabs without an agent. In a terminal this is a screen that follows the agents
+as they speak: arrows move, enter opens a tab's details, g shows the tab in Rex, q quits. Without a
+terminal, or with --json or --machine, it prints once. For each agent: what it says it is doing,
+since when, its model, and the account it runs on if you named your accounts. With the memory and
+the processor use of everything the tab started. Takes a few seconds. Changes nothing.
 
   --machine NAME   Look at another machine. `rextop machines --json` lists the names
   --json           Print JSON. `rextop manual` explains every field
@@ -84,7 +86,13 @@ Asking another machine starts rextop there for a minute. Nothing else happens on
 
 Example: rextop machines --json",
     ),
-    ("sample", "rextop sample", "Opens the screen with invented data. Needs a terminal."),
+    (
+        "sample",
+        "rextop sample [--tabs]",
+        "Opens the screen with invented data. Needs a terminal.
+
+  --tabs   The tabs and their agents, instead of what holds memory. They change as agents would",
+    ),
     ("manual", "rextop manual", "Prints the full manual. It is inside this program, so it fits this version."),
     (
         "skill",
@@ -131,6 +139,24 @@ mod tests {
             assert!(MANUAL.contains(&format!("`{usage}`")), "the manual says something else about {usage}");
         }
         assert!(SHORT.lines().chain(COMMANDS.iter().flat_map(|(.., text)| text.lines())).all(|line| line.len() <= 100));
+    }
+
+    #[test]
+    fn the_readme_shows_every_command_and_every_recording() {
+        let readme = include_str!("../../../README.md");
+        for (name, ..) in COMMANDS.iter().filter(|(name, ..)| *name != "version") {
+            assert!(readme.contains(&format!("rextop {name}")), "the README doesn't show `rextop {name}`");
+        }
+        let script = include_str!("../../../scripts/record-demo");
+        let recordings: Vec<&str> = script.split("\n        \"").skip(1).filter_map(|rest| rest.split('"').next()).collect();
+        assert!(recordings.contains(&"demo") && recordings.contains(&"tabs"), "{recordings:?}");
+        let docs = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs");
+        for name in recordings {
+            assert!(readme.contains(&format!("docs/{name}.gif")), "the README doesn't show the recording {name}");
+            for kind in ["cast", "gif"] {
+                assert!(docs.join(format!("{name}.{kind}")).is_file(), "docs/{name}.{kind} is missing. Run scripts/record-demo");
+            }
+        }
     }
 
     #[test]

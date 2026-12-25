@@ -1,6 +1,6 @@
 //! Invented data, until the real collectors exist.
 
-use look::{Case, Facts, History, Id, Item, Machine, Memory, Other, State, words};
+use look::{Account, Board, Case, Doing, Facts, Heard, History, Id, Item, Machine, Memory, Other, State, Tile, Title, Worker, words};
 
 fn items() -> Vec<Item> {
     vec![
@@ -488,4 +488,120 @@ pub fn facts() -> Facts {
         ],
     };
     Facts::new(machine, items(), history)
+}
+
+/// An agent in an invented tab.
+fn worker(app: &str, doing: Doing, minutes: u64, says: &str, model: &str, folder: &str) -> Worker {
+    let (model, effort) = model.split_once(' ').unwrap_or((model, ""));
+    Worker {
+        app: look::Name::fit(app),
+        doing,
+        minutes: Some(minutes),
+        says: Heard::fit(says),
+        helpers: 0,
+        model: (!model.is_empty()).then(|| look::Name::fit(model)),
+        effort: (!effort.is_empty()).then(|| look::Name::fit(effort)),
+        account: None,
+        folder: Heard::fit(folder),
+    }
+}
+
+fn on(mut worker: Worker, label: &str) -> Worker {
+    worker.account = Some(Account { label: look::Name::fit(label), checked: true, set_up_as: None });
+    worker
+}
+
+/// How long the story of the invented tabs takes before it starts again.
+const STORY: u64 = 60;
+
+/// The tabs of a busy machine: every kind of tab, two accounts, and one agent that is signed in to the wrong one.
+#[must_use]
+pub fn board() -> Board {
+    board_after(0)
+}
+
+/// The same tabs some seconds later. Agents ask, finish and go on as they would, and then it starts again.
+#[must_use]
+pub fn board_after(seconds: u64) -> Board {
+    use Doing::{Asks, Failed, Finished, Quiet, Working};
+    let now = seconds % STORY;
+    let tab =
+        |id: u64, name: &str, mb: u64, cpu: u32, programs: u32, workers: Vec<Worker>| Tile { id: Id(id), name: Title::fit(name), workers, mb, cpu, programs };
+    let mut wrong = on(worker("Codex", Working, 6, "Reading 14 files", "gpt-9 high", "/work/shop-web"), "Personal");
+    wrong.account = Some(Account { label: look::Name::fit("Personal"), checked: true, set_up_as: Some(look::Name::fit("Company")) });
+    let mut helped = on(worker("Claude", Working, 41, "Running the test suite", "opus-9 high", "/work/shop-api"), "Company");
+    helped.helpers = 2;
+    let mut tiles = vec![
+        tab(
+            1,
+            "Billing webhooks",
+            1200,
+            0,
+            6,
+            vec![on(worker("Claude", Asks, 12, "Allow: run the migration on staging", "opus-9 high", "/work/shop-api"), "Company")],
+        ),
+        tab(2, "Search reindex", 640, 0, 4, vec![on(worker("Codex", Asks, 3, "Allow: git push", "gpt-9", "/work/notes"), "Personal")]),
+        tab(3, "Login page copy", 410, 0, 3, vec![on(worker("Claude", Failed, 125, "", "sonnet-9", "/work/shop-web"), "Company")]),
+        tab(4, "Docs cleanup", 380, 0, 3, vec![on(worker("Claude", Finished, 8, "Rewrote the install guide", "sonnet-9", "/work/handbook"), "Company")]),
+        tab(5, "Invoice export", 290, 0, 2, vec![on(worker("Pi", Finished, 25, "", "gpt-9", "/work/billing"), "Personal")]),
+        tab(6, "Api rate limits", 2400, 180, 14, vec![helped]),
+        tab(7, "Flaky test hunt", 1100, 96, 9, vec![wrong]),
+        tab(
+            8,
+            "Schema review",
+            900,
+            4,
+            5,
+            vec![
+                on(worker("Codex", Working, 19, "Comparing the two migrations", "gpt-9 high", "/work/shop-api"), "Company"),
+                on(worker("Claude", Quiet, 240, "", "opus-9", "/work/shop-api"), "Company"),
+            ],
+        ),
+        tab(9, "Trip planning", 610, 0, 3, vec![on(worker("Claude", Quiet, 660, "", "opus-9 high", "/home/notes"), "Personal")]),
+        tab(10, "Release notes", 240, 0, 2, vec![on(worker("Claude", Quiet, 1740, "", "sonnet-9", "/work/handbook"), "Company")]),
+        tab(11, "Old spike", 0, 0, 0, vec![worker("Antigravity", Quiet, 4320, "", "", "/work/spike")]),
+        tab(12, "Payments refactor", 1900, 0, 8, vec![on(worker("Claude", Quiet, 2880, "", "opus-9", "/work/billing"), "Company")]),
+        tab(13, "Design tokens", 330, 0, 2, vec![on(worker("Codex", Quiet, 5760, "", "gpt-9", "/work/shop-web"), "Personal")]),
+        tab(14, "Development server", 2100, 12, 7, vec![]),
+        tab(15, "Logs", 40, 0, 1, vec![]),
+        tab(16, "Database console", 150, 0, 2, vec![]),
+        tab(17, "Scratch", 5, 0, 1, vec![]),
+    ];
+    // Which tab, from which second, and what its first agent does from then on.
+    let story: [(u64, u64, Doing, &str, u32); 4] = [
+        (6, 8, Asks, "Allow: push the branch to origin", 0),
+        (2, 16, Working, "Pushing the branch", 35),
+        (8, 26, Finished, "The second migration drops a column that is still read", 0),
+        (9, 36, Working, "Comparing three itineraries", 60),
+    ];
+    for (id, from, doing, says, cpu) in story {
+        let Some(tile) = tiles.iter_mut().find(|tile| tile.id == Id(id)).filter(|_| now >= from) else { continue };
+        tile.cpu = cpu;
+        if let Some(agent) = tile.workers.first_mut() {
+            (agent.doing, agent.minutes, agent.says, agent.helpers) = (doing, Some((now - from) / 60), Heard::fit(says), 0);
+        }
+    }
+    Board::new(words!(Name, "atlas"), Memory { total_mb: 62_500, free_mb: 29_900, waiting: false, minutes_old: 0 }, Some(tiles))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tabs(seconds: u64) -> String {
+        look::Grid::default().draw(&board_after(seconds), 100, 60).text()
+    }
+
+    #[test]
+    fn the_invented_tabs_change_and_start_again() {
+        let start = tabs(0);
+        assert!(start.contains("Needs you  3") && start.contains("Working  3"), "{start}");
+        // An agent asks, and the tab moves up to those that need you.
+        let asked = tabs(10);
+        assert!(asked.contains("Needs you  4") && asked.contains("Allow: push the branch"), "{asked}");
+        // One was answered and one finished.
+        let later = tabs(30);
+        assert!(later.contains("Needs you  3") && later.contains("Finished  3") && later.contains("Pushing the branch"), "{later}");
+        assert_eq!(tabs(STORY), start);
+    }
 }

@@ -30,6 +30,7 @@ fn wrong(text: String) -> Failure {
 #[derive(Debug, Default)]
 struct Options {
     json: bool,
+    tabs: bool,
     machine: Option<String>,
     help: bool,
     /// Words that aren't options.
@@ -48,6 +49,7 @@ fn options(command: &str, words: &[String]) -> Result<Options, Failure> {
         match word.as_str() {
             "--help" | "-h" => found.help = true,
             "--json" if ["status", "machines", "tabs"].contains(&command) => found.json = true,
+            "--tabs" if command == "sample" => found.tabs = true,
             "--machine" if ["status", "brief", "tabs"].contains(&command) => {
                 let name = words.next().filter(|name| !name.is_empty() && !name.starts_with('-'));
                 found.machine = Some(name.cloned().ok_or_else(|| wrong("--machine needs a name. `rextop machines` lists them".to_owned()))?);
@@ -167,6 +169,59 @@ fn open() -> Result<(), Failure> {
     Ok(result?)
 }
 
+/// How long to wait for more news before showing it. Agents often say several things at once.
+const GATHER: Duration = Duration::from_millis(150);
+
+/// The tabs of this machine, following what the agents say as they say it.
+fn watch() -> Result<(), Failure> {
+    needs_screen()?;
+    let mut collector = Collector::new()?;
+    let (listeners, latest, bell) = (collector.listeners(), collector.latest(), std::sync::mpsc::channel());
+    let (heard, news) = std::sync::mpsc::channel();
+    collector.ring(heard);
+    let ring = bell.0.clone();
+    std::thread::spawn(move || {
+        loop {
+            collector.collect();
+            if ring.send(()).is_err() {
+                return;
+            }
+            // Until memory is due again, only what the agents say is taken in.
+            let due = std::time::Instant::now() + MEMORY_EVERY;
+            loop {
+                let left = due.saturating_duration_since(std::time::Instant::now());
+                match news.recv_timeout(left) {
+                    Ok(()) => {
+                        std::thread::sleep(GATHER.min(left));
+                        news.try_iter().for_each(drop);
+                        collector.hear();
+                        if ring.send(()).is_err() {
+                            return;
+                        }
+                    }
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => break,
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                        std::thread::sleep(left);
+                        break;
+                    }
+                }
+            }
+        }
+    });
+    let shown = latest.clone();
+    let board = move || {
+        loop {
+            if let Some(board) = shown.board() {
+                return board;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    let result = look::watch(AGE_EVERY, bell, board, move |ask, _| Some(latest.answer(&ask).0));
+    listeners.end();
+    Ok(result?)
+}
+
 fn run(words: &[String]) -> Result<(), Failure> {
     let Some((first, rest)) = words.split_first() else { return open() };
     let command = match first.as_str() {
@@ -188,9 +243,16 @@ fn run(words: &[String]) -> Result<(), Failure> {
     let text = match command {
         "status" => look_at(options.machine.as_deref(), if options.json { Look::Json } else { Look::Text })?,
         "brief" => look_at(options.machine.as_deref(), Look::Brief)?,
+        "tabs" if !options.json && options.machine.is_none() && look::has_screen() => return watch(),
         "tabs" => look_at(options.machine.as_deref(), if options.json { Look::TabsJson } else { Look::Tabs })?,
         "machines" if !options.json && look::has_screen() => return open(),
         "machines" => machines(options.json)?,
+        "sample" if options.tabs => {
+            needs_screen()?;
+            let answer = |_: Ask, _: Name| Some(Reply { note: words!(Fact, "This is sample data, so nothing happens"), copy: None });
+            let began = std::time::Instant::now();
+            return Ok(look::watch(Duration::from_secs(1), std::sync::mpsc::channel(), move || sample::board_after(began.elapsed().as_secs()), answer)?);
+        }
         "sample" => {
             needs_screen()?;
             let at = Arc::new(AtomicUsize::new(0));
@@ -243,10 +305,20 @@ mod tests {
             let found = parse(line).expect(line);
             assert_eq!((found.machine.as_deref(), found.json), (Some("studio"), true), "{line}");
         }
-        for line in ["status --machine", "status --machine --json", "status --machine=", "brief --json", "machines --machine x", "status extra", "version x"] {
+        for line in [
+            "status --machine",
+            "status --machine --json",
+            "status --machine=",
+            "brief --json",
+            "machines --machine x",
+            "status extra",
+            "version x",
+            "tabs --tabs",
+        ] {
             assert_eq!(parse(line).err(), Some(2), "{line}");
         }
         assert!(parse("help status").is_ok_and(|found| found.rest == ["status"]));
+        assert!(parse("sample --tabs").is_ok_and(|found| found.tabs));
     }
 
     #[cfg(unix)]

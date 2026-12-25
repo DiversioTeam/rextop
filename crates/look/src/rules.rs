@@ -12,18 +12,20 @@ use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 
+use crate::board::{Board, Turn};
 use crate::facts::{Case, Facts, Health, Id, Item, Memory, State};
+use crate::grid::Grid;
 use crate::keys::{Key, View};
-use crate::paint::{Picture, Theme, Tone};
+use crate::paint::{Ground, Picture, Theme, Tone};
 use crate::run::{Newest, News, drive};
-use crate::sample_for_tests::{MACHINES, facts, machine};
+use crate::sample_for_tests::{MACHINES, board, facts, machine};
 use crate::words::BANNED;
 use crate::{Agent, Ask, Fact, Name, Scope, Why, words};
 
 const SIZES: [(usize, usize); 12] =
     [(38, 20), (45, 24), (45, 40), (59, 24), (60, 20), (79, 24), (80, 24), (100, 30), (119, 40), (120, 30), (160, 45), (200, 60)];
 /// The only characters that aren't plain ASCII.
-const GLYPHS: &str = "●✓–▌█━╸▸▾·…↓▁▂▃▄▅▆▇";
+const GLYPHS: &str = "●✓–▌█━╸▸▾·…↓↑▁▂▃▄▅▆▇";
 
 /// Every page, at every size, after a long walk through the keys.
 fn every_picture(facts: &Facts, mut check: impl FnMut(&Picture, usize, usize, &str)) {
@@ -626,6 +628,9 @@ fn exactly_the_approved_colors() {
             now += &format!("{theme:?} {tone:?} {}\n", theme.rgb(tone).map_or("none".to_owned(), |rgb| format!("{rgb:06x}")));
         }
         now += &format!("{theme:?} cursor {}\n", theme.cursor().map_or("reversed".to_owned(), |rgb| format!("{rgb:06x}")));
+        for ground in [Ground::Tile, Ground::Picked] {
+            now += &format!("{theme:?} {ground:?} {}\n", theme.ground(ground).map_or("none".to_owned(), |rgb| format!("{rgb:06x}")));
+        }
     }
     compare_with_approved(&[("palette", now)]);
 }
@@ -659,4 +664,570 @@ fn looks_exactly_as_approved() {
         drawn.push((name, now));
     }
     compare_with_approved(&drawn);
+}
+
+/// The tabs at one size, after these keys.
+fn tabs_at(board: &Board, width: usize, height: usize, keys: &[Key]) -> (Grid, Picture) {
+    let mut view = Grid::default();
+    view.draw(board, width, height);
+    for key in keys {
+        view.press(*key, board);
+        view.draw(board, width, height);
+    }
+    let picture = view.draw(board, width, height);
+    (view, picture)
+}
+
+const TAB_PAGES: [(&str, usize, usize, &[Key]); 6] = [
+    ("tabs", 80, 24, &[]),
+    ("tabs-phone", 45, 24, &[Key::Down]),
+    ("tabs-wide", 160, 45, &[Key::Right, Key::Down]),
+    ("tabs-middle", 110, 34, &[Key::Down, Key::Down]),
+    ("tabs-open", 80, 24, &[Key::Enter]),
+    ("tabs-small", 38, 20, &[]),
+];
+
+/// Not a test: writes every page of the tabs as cells with their colors, for pictures to show the owner.
+/// `REXTOP_PICTURES=/a/folder cargo test -p look pictures -- --ignored`
+#[test]
+#[ignore = "writes files for a person to look at"]
+fn pictures_of_the_tabs() {
+    let Some(folder) = std::env::var_os("REXTOP_PICTURES") else { return };
+    let hex = |color: ratatui::style::Color| match color {
+        ratatui::style::Color::Rgb(r, g, b) => format!("\"#{r:02x}{g:02x}{b:02x}\""),
+        _ => "null".to_owned(),
+    };
+    let low = Board { memory: Memory { free_mb: 1000, ..board().memory }, ..board() };
+    let silent = Board { tiles: None, ..board() };
+    let wrong: &[Key] = &[Key::Down, Key::Down, Key::Enter];
+    let mut pages: Vec<(&str, Board, usize, usize, &[Key])> =
+        TAB_PAGES.into_iter().map(|(name, width, height, keys)| (name, board(), width, height, keys)).collect();
+    pages.extend([
+        ("more-low", low, 110, 34, &[][..]),
+        ("more-silent", silent, 80, 24, &[][..]),
+        ("more-wrong", board(), 160, 45, wrong),
+        ("more-tall-phone", board(), 45, 60, &[][..]),
+    ]);
+    for (name, board, width, height, keys) in pages {
+        let (_, picture) = tabs_at(&board, width, height, keys);
+        for theme in [Theme::Dark, Theme::Light, Theme::None] {
+            let area = Rect::new(0, 0, u16::try_from(width).expect("small"), u16::try_from(height).expect("small"));
+            let mut buffer = Buffer::empty(area);
+            picture.paint(theme, &mut buffer);
+            let mut rows = vec![];
+            for y in 0..area.height {
+                let cells = (0..area.width).map(|x| {
+                    let cell = &buffer[(x, y)];
+                    let (bold, reversed) = (cell.modifier.contains(ratatui::style::Modifier::BOLD), cell.modifier.contains(ratatui::style::Modifier::REVERSED));
+                    format!("[{:?},{},{},{bold},{reversed}]", cell.symbol(), hex(cell.fg), hex(cell.bg))
+                });
+                rows.push(format!("[{}]", cells.collect::<Vec<_>>().join(",")));
+            }
+            let file = Path::new(&folder).join(format!("{name}-{theme:?}.json").to_lowercase());
+            fs::write(file, format!("[{}]", rows.join(",\n"))).expect("writable");
+        }
+        fs::write(Path::new(&folder).join(format!("{name}.txt")), picture.text()).expect("writable");
+    }
+}
+
+/// Every page of the tabs, at every size, after a walk through the keys.
+fn every_grid(board: &Board, mut check: impl FnMut(&Picture, usize, usize, &str)) {
+    use Key::{Char, Down, Enter, Esc, Left, PageDown, PageUp, Right, Up};
+    let mut keys = vec![Up, Left, Enter, Esc, Char('g')];
+    for _ in 0..12 {
+        keys.extend([Right, Down, Enter, Down, Esc, Left, Down, PageDown, Enter, Esc, Enter, Esc]);
+    }
+    keys.extend([PageUp, Up, Up, Right, Right, Right, Enter, Char('g'), Esc]);
+    for (width, height) in SIZES {
+        let mut view = Grid::default();
+        check(&view.draw(board, width, height), width, height, "start");
+        for (n, key) in keys.iter().enumerate() {
+            view.press(*key, board);
+            check(&view.draw(board, width, height), width, height, &format!("key {n}, {key:?}"));
+        }
+    }
+}
+
+/// The sample, and the same with memory running out, with no tabs, and with Rex not answering.
+fn boards() -> Vec<Board> {
+    let low = Board { memory: Memory { free_mb: 1000, ..board().memory }, ..board() };
+    vec![board(), low, Board { tiles: Some(vec![]), ..board() }, Board { tiles: None, ..board() }]
+}
+
+#[test]
+fn the_tabs_fit_at_every_size() {
+    for board in boards() {
+        every_grid(&board, |picture, width, height, step| {
+            assert_eq!(picture.0.len(), height, "{width}x{height} {step}");
+            for line in &picture.0 {
+                assert!(line.width() <= width, "{width}x{height} {step}: {line:?}");
+            }
+        });
+    }
+}
+
+#[test]
+fn a_tile_is_a_shade_and_an_edge_never_a_line() {
+    every_grid(&board(), |picture, width, height, step| {
+        for c in picture.text().chars() {
+            let fine = c == '\n' || c == ' ' || (c.is_ascii_graphic() && !BANNED.contains(c) && c != '{') || GLYPHS.contains(c);
+            assert!(fine, "{c:?} at {width}x{height} {step}");
+        }
+        // Tiles never touch: there is space beside each one, and an empty line between two rows of them.
+        let grounds: Vec<Vec<char>> = picture.grounds().lines().map(|line| line.chars().collect()).collect();
+        for (y, line) in grounds.iter().enumerate() {
+            let mut run = 0;
+            for (x, c) in line.iter().chain([&' ']).enumerate() {
+                if "tpP".contains(*c) {
+                    run += 1;
+                } else {
+                    assert!(run <= 46, "a tile {run} wide at {width}x{height} {step}, line {y}");
+                    if run > 0 {
+                        assert!(line.get(x + 1).is_none_or(|next| !"tpP".contains(*next)), "tiles touch at {width}x{height} {step}, line {y}");
+                    }
+                    run = 0;
+                }
+            }
+            let tall = (0..=4).all(|below| grounds.get(y + below).is_some_and(|line| line.get(2).is_some_and(|c| "tpP".contains(*c))));
+            assert!(!tall, "rows of tiles touch at {width}x{height} {step}, line {y}");
+        }
+    });
+}
+
+#[test]
+fn on_tiles_amber_needs_you_blue_works_green_is_finished_and_red_is_still_only_memory() {
+    for board in boards() {
+        every_grid(&board, |picture, width, height, step| {
+            for (n, line) in picture.0.iter().enumerate() {
+                let mut tones: Vec<Tone> = line.0.iter().filter(|part| !part.text.trim().is_empty()).map(|part| part.tone).collect();
+                tones.retain(|tone| matches!(tone, Tone::Unsure | Tone::Used | Tone::Bad | Tone::Done));
+                tones.dedup();
+                assert!(tones.len() <= 1, "line {n} at {width}x{height} {step}: {tones:?}");
+                // The first lines are about the machine. Everything below is about tabs.
+                let red = line.0.iter().any(|part| part.tone == Tone::Bad);
+                assert!(!red || (n == 1 && board.memory.health() == Health::Low), "red on line {n} at {width}x{height} {step}");
+            }
+        });
+    }
+    let (_, picture) = tabs_at(&board(), 160, 45, &[]);
+    for (word, tone) in [("Needs you", Tone::Unsure), ("Stopped on an error", Tone::Unsure), ("Finished", Tone::Done), ("Working", Tone::Used)] {
+        let found = picture.0.iter().flat_map(|line| &line.0).any(|part| part.text == word && part.tone == tone);
+        assert!(found, "{word}");
+    }
+}
+
+#[test]
+fn whoever_has_the_next_move_comes_first_on_the_tiles() {
+    let (_, picture) = tabs_at(&board(), 160, 45, &[]);
+    let text = picture.text();
+    let at = |word: &str| text.find(word).unwrap_or_else(|| panic!("{word} is missing"));
+    let order = ["Needs you", "Login page copy", "Billing webhooks", "Search reindex", "Finished  2", "Docs cleanup", "Invoice export", "Working  3"];
+    assert!(order.windows(2).all(|pair| at(pair[0]) < at(pair[1])), "{text}");
+    assert!(at("Api rate limits") < at("Schema review") && at("Schema review") < at("Quiet  5"));
+    assert!(at("Trip planning") < at("Release notes") && at("Design tokens") < at("Other tabs  4"));
+    assert_eq!(board().counts(), Some([3, 2, 3, 5, 4]));
+}
+
+/// Somebody else signed in to the folder that was set up for the company.
+fn tiles_wrong_account() -> Option<crate::board::Account> {
+    Some(crate::board::Account { label: crate::Name::fit("Personal"), checked: true, set_up_as: Some(crate::Name::fit("Company")) })
+}
+
+#[test]
+fn an_account_that_is_not_the_expected_one_says_so_in_words() {
+    for (width, height) in [(160, 45), (110, 34), (80, 60), (45, 60), (38, 60)] {
+        let (_, picture) = tabs_at(&board(), width, height, &[]);
+        assert!(picture.text().contains("Personal, not Company"), "{width}x{height}\n{}", picture.text());
+    }
+    // With room it has a line of its own, and the agent is named on the next one.
+    let (_, picture) = tabs_at(&board(), 160, 45, &[]);
+    let text = picture.text();
+    let line = text.lines().position(|line| line.contains("Personal, not Company")).expect("said");
+    assert!(text.lines().nth(line + 1).is_some_and(|next| next.contains("Codex gpt-9 high")), "{text}");
+    // It comes first in its group, and when it is further down, the line about what is further down names it first.
+    assert!(text.find("Flaky test hunt") < text.find("Api rate limits"), "{text}");
+    let small = tabs_at(&board(), 38, 20, &[]).1.text();
+    assert!(small.contains("↓ 1 on the wrong account, 13 more"), "{small}");
+    let middle = tabs_at(&board(), 60, 20, &[]).1.text();
+    // With groups named too, they add up to everything hidden: the wrong account is among them, not on top.
+    assert!(middle.contains("↓ 1 on the wrong account · 2 finished, 3 working, 9 more"), "{middle}");
+    // An agent that doesn't lead its tab is named when it is the one on the wrong account.
+    let mut two = board();
+    let tiles = two.tiles.as_mut().expect("tabs");
+    let schema = tiles.iter_mut().find(|tile| tile.name.as_str() == "Schema review").expect("a tab with two agents");
+    assert!(!schema.workers[0].wrong() && schema.workers.len() == 2);
+    schema.workers[1].account = tiles_wrong_account();
+    let two = Board::new(two.name.clone(), two.memory, two.tiles.take());
+    let text = tabs_at(&two, 160, 45, &[]).1.text();
+    assert!(text.contains("Claude on Personal, not Company"), "{text}");
+    // A closed group still says that one of its tabs is on the wrong account.
+    let mut closed = board();
+    let tiles = closed.tiles.as_mut().expect("tabs");
+    tiles.iter_mut().find(|tile| tile.name.as_str() == "Trip planning").expect("a quiet tab").workers[0].account = tiles_wrong_account();
+    let closed = Board::new(closed.name.clone(), closed.memory, closed.tiles.take());
+    let text = tabs_at(&closed, 45, 44, &[]).1.text();
+    assert!(text.contains("Quiet  5 · 1 on the wrong account  ▸"), "{text}");
+    let text = tabs_at(&closed, 80, 34, &[]).1.text();
+    assert!(text.contains("Quiet  5 · 3.1 GB · 1 on the wrong account  ▸"), "{text}");
+    // A tile without a line for the other agents still says that there are some.
+    assert!(text.contains("Schema review · 2 agents"), "{text}");
+}
+
+#[test]
+fn unknown_tabs_are_not_no_tabs_on_screen() {
+    let silent = Board { tiles: None, ..board() };
+    let empty = Board { tiles: Some(vec![]), ..board() };
+    let (mut view, picture) = tabs_at(&silent, 80, 24, &[]);
+    assert!(picture.text().contains("Rex isn't answering. Can't tell which tabs are open."));
+    assert!(tabs_at(&empty, 80, 24, &[]).1.text().contains("No tabs are open in Rex"));
+    // A tab where nothing runs has no size: nothing found is not 0 MB.
+    let wide = tabs_at(&board(), 160, 45, &[]).1.text();
+    assert!(wide.contains("Antigravity") && !wide.contains(" 0 MB"), "{wide}");
+    for key in [Key::Enter, Key::Down, Key::Char('g')] {
+        assert_eq!(view.press(key, &silent), None);
+    }
+}
+
+#[test]
+fn the_cursor_stays_on_its_tab_when_tabs_come_and_go() {
+    let mut now = board();
+    let (mut view, _) = tabs_at(&now, 80, 24, &[Key::Right, Key::Down]);
+    let picked = |view: &mut Grid, board: &Board| {
+        let picture = view.draw(board, 80, 24);
+        let line = picture.0.iter().find(|line| line.0.iter().any(|part| part.ground == Ground::Picked)).expect("a picked tile");
+        line.0.iter().find(|part| part.bold && part.ground == Ground::Picked).expect("its name").text.clone()
+    };
+    let name = picked(&mut view, &now);
+    // The agent that was first is gone, and the one under the cursor now works.
+    let tiles = now.tiles.as_mut().expect("tiles");
+    tiles.remove(0);
+    let at = tiles.iter().position(|tile| tile.name.as_str() == name).expect("still there");
+    tiles[at].workers[0].doing = crate::board::Doing::Working;
+    let now = Board::new(now.name.clone(), now.memory, now.tiles.clone());
+    assert_eq!(picked(&mut view, &now), name);
+    assert_eq!(
+        view.press(Key::Char('g'), &now),
+        Some(crate::Ask::ShowTab(now.tiles.as_ref().expect("tiles").iter().find(|tile| tile.name.as_str() == name).expect("it").id))
+    );
+    // Once its tab is gone, the cursor is on the first one again, and an open page closes.
+    view.press(Key::Enter, &now);
+    let gone = Board { tiles: now.tiles.as_ref().map(|tiles| tiles.iter().filter(|tile| tile.name.as_str() != name).cloned().collect()), ..now.clone() };
+    assert!(view.draw(&gone, 80, 24).text().contains("That tab is gone"));
+    assert_ne!(picked(&mut view, &gone), name);
+    // A key that was meant for it reaches no other tab.
+    let (mut open, _) = tabs_at(&now, 80, 24, &[Key::Right, Key::Down, Key::Enter]);
+    let Some(crate::Ask::ShowTab(shown)) = open.press(Key::Char('g'), &now) else { panic!("an open page goes to its tab") };
+    let without = Board { tiles: now.tiles.as_ref().map(|tiles| tiles.iter().filter(|tile| tile.id != shown).cloned().collect()), ..now.clone() };
+    assert_eq!(open.press(Key::Char('g'), &without), None);
+    assert!(open.draw(&without, 80, 24).text().contains("That tab is gone"));
+}
+
+#[test]
+fn a_group_never_closes_under_the_cursor() {
+    let mut now = board();
+    // On a working agent, on a screen where the quiet group is closed for want of room.
+    let (mut view, before) = tabs_at(&now, 80, 34, &[Key::Down, Key::Down, Key::Down]);
+    assert!(before.text().contains("Quiet  5 · 3.1 GB  ▸"), "{}", before.text());
+    let Some(crate::Ask::ShowTab(id)) = view.press(Key::Char('g'), &now) else { panic!("on a tab") };
+    // It goes quiet. Its group would close and take it away, and the next key would reach another tab.
+    let tiles = now.tiles.as_mut().expect("tiles");
+    let tile = tiles.iter_mut().find(|tile| tile.id == id).expect("it");
+    assert_eq!(tile.turn(), Turn::Working);
+    let name = tile.name.as_str().to_owned();
+    tile.workers.iter_mut().for_each(|worker| worker.doing = crate::board::Doing::Quiet);
+    let now = Board::new(now.name.clone(), now.memory, now.tiles.clone());
+    let after = view.draw(&now, 80, 34).text();
+    assert!(after.contains(&name) && after.contains("Quiet  ") && after.contains('▾'), "{after}");
+    assert_eq!(view.press(Key::Char('g'), &now), Some(crate::Ask::ShowTab(id)));
+}
+
+#[test]
+fn a_group_the_owner_closed_still_opens_for_the_cursor() {
+    let mut now = board();
+    let (mut view, _) = tabs_at(&now, 80, 34, &[]);
+    // Down to the name of the quiet group, which is the first place that is not a tab.
+    while view.press(Key::Char('g'), &now).is_some() {
+        view.press(Key::Down, &now);
+        view.draw(&now, 80, 34);
+    }
+    // Opened and closed again by hand, then up to the last working tab.
+    for key in [Key::Enter, Key::Enter, Key::Up] {
+        view.press(key, &now);
+        view.draw(&now, 80, 34);
+    }
+    assert!(view.draw(&now, 80, 34).text().contains("Quiet  5 · 3.1 GB  ▸"));
+    let Some(crate::Ask::ShowTab(id)) = view.press(Key::Char('g'), &now) else { panic!("on a tab") };
+    let tile = now.tiles.as_mut().expect("tiles").iter_mut().find(|tile| tile.id == id).expect("it");
+    assert_eq!(tile.turn(), Turn::Working);
+    let name = tile.name.as_str().to_owned();
+    tile.workers.iter_mut().for_each(|worker| worker.doing = crate::board::Doing::Quiet);
+    let now = Board::new(now.name.clone(), now.memory, now.tiles.clone());
+    let after = view.draw(&now, 80, 34).text();
+    assert!(after.contains(&name) && after.contains('▾'), "{after}");
+    assert_eq!(view.press(Key::Char('g'), &now), Some(crate::Ask::ShowTab(id)));
+}
+
+/// Whether the cursor is somewhere on this picture of the tiles.
+fn cursor_shown(picture: &Picture) -> bool {
+    picture.grounds().chars().any(|c| c == 'c' || c.is_ascii_uppercase())
+}
+
+#[test]
+fn the_cursor_is_never_off_the_screen() {
+    for board in boards().into_iter().filter(|board| board.tiles.as_ref().is_some_and(|tiles| !tiles.is_empty())) {
+        every_grid(&board, |picture, width, height, step| {
+            // A tab's own page has no cursor.
+            assert!(picture.text().contains("esc back") || cursor_shown(picture), "{width}x{height} {step}\n{}", picture.text());
+        });
+    }
+    // On the smallest screen, the name of a group at the very bottom is opened.
+    let board = board();
+    let (mut view, _) = tabs_at(&board, 38, 20, &[]);
+    for _ in 0..40 {
+        let before = view.draw(&board, 38, 20);
+        assert!(cursor_shown(&before), "{}", before.text());
+        if view.press(Key::Char('g'), &board).is_none() {
+            view.press(Key::Enter, &board);
+            let opened = view.draw(&board, 38, 20);
+            assert!(cursor_shown(&opened), "after opening or closing a group\n{}", opened.text());
+        }
+        view.press(Key::Down, &board);
+    }
+}
+
+#[test]
+fn a_closed_group_above_the_screen_is_still_counted() {
+    let mut board = board();
+    // A quiet agent on the wrong account, in a group that is closed for want of room.
+    let tiles = board.tiles.as_mut().expect("tiles");
+    let quiet = tiles.iter_mut().find(|tile| tile.name.as_str() == "Trip planning").expect("it");
+    quiet.workers[0].account = tiles_wrong_account();
+    // And enough tabs without an agent that they fill the screen alone.
+    let plain = tiles.iter().find(|tile| tile.name.as_str() == "Scratch").expect("it").clone();
+    tiles.extend((0..12).map(|n| crate::board::Tile { id: crate::facts::Id(900 + n), name: crate::Title::fit(&format!("Shell {n}")), ..plain.clone() }));
+    let board = Board::new(board.name.clone(), board.memory, board.tiles.clone());
+    let (mut view, _) = tabs_at(&board, 80, 20, &[]);
+    // Down to the last group, open it, and on to its last tab.
+    let mut text = String::new();
+    for _ in 0..40 {
+        if view.press(Key::Char('g'), &board).is_none()
+            && view.draw(&board, 80, 20).text().lines().any(|line| line.starts_with("▌ Other tabs") && line.contains('▸'))
+        {
+            view.press(Key::Enter, &board);
+        }
+        view.press(Key::Down, &board);
+        text = view.draw(&board, 80, 20).text();
+    }
+    assert!(!text.contains("Quiet  ") && text.contains("Shell 9"), "{text}");
+    // The working agent on the wrong account, and the quiet one in the closed group.
+    let above = text.lines().nth(2).expect("a line");
+    assert!(above.contains("↑ 2 on the wrong account") && above.contains("5 quiet"), "{text}");
+}
+
+#[test]
+fn a_long_first_line_of_a_tab_is_wrapped_not_cut() {
+    let mut board = board();
+    let tiles = board.tiles.as_mut().expect("tiles");
+    let spike = tiles.iter_mut().find(|tile| tile.name.as_str() == "Old spike").expect("it");
+    (spike.workers[0].doing, spike.workers[0].minutes) = (crate::board::Doing::Failed, Some(125));
+    let board = Board::new(board.name.clone(), board.memory, board.tiles.clone());
+    let mut view = Grid::default();
+    view.draw(&board, 38, 20);
+    for _ in 0..40 {
+        if view.draw(&board, 38, 20).text().contains("█ Old spike") {
+            break;
+        }
+        view.press(Key::Down, &board);
+    }
+    view.press(Key::Enter, &board);
+    let page = view.draw(&board, 38, 20);
+    assert!(page.0.iter().all(|line| line.width() <= 38), "{}", page.text());
+    let words = page.text().split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(words.contains("Antigravity stopped on an error 2h ago"), "{}", page.text());
+}
+
+#[test]
+fn what_was_scrolled_away_is_still_said() {
+    let board = board();
+    let top = tabs_at(&board, 38, 20, &[]).1.text();
+    assert!(!top.contains('↑'), "{top}");
+    // Far enough down that nobody who waits is on screen any more.
+    let keys = [Key::PageDown; 4];
+    let down = tabs_at(&board, 38, 20, &keys).1.text();
+    assert!(!down.contains("Login page copy") && down.lines().nth(2).is_some_and(|line| line.contains("↑ 3 need you")), "{down}");
+    // A group that is partly above says how many of its tabs are on screen, not all of them.
+    let mut seen = false;
+    for steps in 0..12 {
+        let part = tabs_at(&board, 38, 20, &vec![Key::Down; steps]).1.text();
+        for above in 1..3 {
+            if part.contains(&format!("↑ {above} need you")) && part.contains("Needs you") {
+                assert!(part.contains(&format!("Needs you  {} of 3", 3 - above)), "{part}");
+                seen = true;
+            }
+        }
+    }
+    assert!(seen, "no step showed a part of the first group");
+}
+
+#[test]
+fn only_these_keys_do_anything_on_the_tabs() {
+    let board = board();
+    for page in [vec![], vec![Key::Enter]] {
+        for c in ('!'..='~').filter(|c| !"qg".contains(*c)) {
+            let (mut view, before) = tabs_at(&board, 80, 24, &page);
+            assert_eq!(view.press(Key::Char(c), &board), None, "{c}");
+            assert_eq!(view.draw(&board, 80, 24).text(), before.text(), "{c}");
+        }
+    }
+    let (mut view, _) = tabs_at(&board, 80, 24, &[]);
+    assert_eq!(view.press(Key::Char('q'), &board), Some(crate::Ask::Quit));
+}
+
+#[test]
+fn groups_without_news_close_when_there_is_no_room_and_open_on_enter() {
+    let board = board();
+    assert!(tabs_at(&board, 160, 45, &[]).1.text().contains("Trip planning"), "with room everything is open");
+    let small = tabs_at(&board, 80, 34, &[]).1.text();
+    assert!(!small.contains("Scratch") && small.contains("Other tabs  4 · 2.3 GB  ▸"), "{small}");
+    // Down to the name of the group, and open it.
+    let keys = [Key::PageDown, Key::PageDown, Key::PageDown, Key::PageDown, Key::Enter, Key::Down];
+    let opened = tabs_at(&board, 80, 34, &keys).1.text();
+    assert!(opened.contains("Other tabs  2 of 4 · 2.3 GB  ▾") && opened.contains("Development server"), "{opened}");
+    // With nothing new at all, the agents that rest are what there is to see.
+    let quiet = Board { tiles: board.tiles.as_ref().map(|tiles| tiles.iter().filter(|tile| tile.turn() >= Turn::Quiet).cloned().collect()), ..board };
+    assert!(tabs_at(&quiet, 38, 20, &[]).1.text().contains("Trip planning"));
+}
+
+#[test]
+fn a_row_of_tiles_is_never_without_the_name_of_its_group() {
+    let board = board();
+    for (width, height) in SIZES {
+        let mut view = Grid::default();
+        for _ in 0..30 {
+            view.press(Key::Down, &board);
+            let picture = view.draw(&board, width, height);
+            let first = picture.0[3].0.iter().map(|part| part.text.as_str()).collect::<String>();
+            let named = ["Needs you", "Finished", "Working", "Quiet", "Other tabs"].iter().any(|name| first.trim_start_matches(['▌', ' ']).starts_with(name));
+            assert!(named, "{width}x{height}: {first:?}");
+        }
+    }
+}
+
+#[test]
+fn text_on_tiles_is_easy_to_read_too() {
+    fn light(rgb: u32) -> f64 {
+        let part = |shift: u32| {
+            let value = f64::from((rgb >> shift) & 0xff) / 255.0;
+            if value <= 0.04045 { value / 12.92 } else { ((value + 0.055) / 1.055).powf(2.4) }
+        };
+        0.2126 * part(16) + 0.7152 * part(8) + 0.0722 * part(0)
+    }
+    let contrast = |a: u32, b: u32| (light(a).max(light(b)) + 0.05) / (light(a).min(light(b)) + 0.05);
+    // Everything that is ever drawn on a tile, on the shade it is drawn on. Words need 4.5. The edge is a shape and
+    // not a word, and needs 3.
+    for board in boards() {
+        every_grid(&board, |picture, width, height, step| {
+            for part in picture.0.iter().flat_map(|line| &line.0).filter(|part| part.ground != Ground::None && !part.text.trim().is_empty()) {
+                assert!(part.tone != Tone::Bad, "red is never on a tile");
+                assert!(!(part.ground == Ground::Picked && part.tone == Tone::Dim), "dim text is too weak on the tile with the cursor");
+                let edge = matches!(part.text.trim(), "▌" | "█");
+                for theme in [Theme::Dark, Theme::Light] {
+                    let (Some(back), Some(rgb)) = (theme.ground(part.ground), theme.rgb(part.tone)) else { continue };
+                    let (found, needed) = (contrast(rgb, back), if edge { 3.0 } else { 4.5 });
+                    assert!(found >= needed, "{theme:?} {:?} on {:?}: {found:.2}, at {width}x{height} {step}: {:?}", part.tone, part.ground, part.text);
+                }
+            }
+        });
+    }
+    // And the cursor is a shade a person can find.
+    for theme in [Theme::Dark, Theme::Light] {
+        let (tile, picked) = (theme.ground(Ground::Tile).expect("a shade"), theme.ground(Ground::Picked).expect("a shade"));
+        assert!(contrast(tile, picked) >= 1.15, "{theme:?}: {:.2}", contrast(tile, picked));
+    }
+    assert_eq!((Theme::None.ground(Ground::Tile), Theme::None.ground(Ground::Picked)), (None, None), "NO_COLOR");
+}
+
+#[test]
+fn text_limits_of_the_tabs_are_the_approved_ones() {
+    assert_eq!((crate::Title::LIMIT, crate::Heard::LIMIT), (40, 120));
+    let odd = crate::Heard::fit("Running\u{1b}[2J \u{2588}\u{2588} [x] tests");
+    assert!(!odd.as_str().contains(['\u{1b}', '[', '\u{2588}']), "{odd:?}");
+    assert_eq!(crate::Title::fit("\u{7}").as_str(), "No name");
+}
+
+/// Four hundred tabs, and agents that talk all the time.
+#[test]
+fn fast_with_hundreds_of_tabs() {
+    let mut big = board();
+    let tiles = big.tiles.clone().expect("tiles");
+    big.tiles = Some((0..400).map(|n| crate::Tile { id: Id(n), ..tiles[usize::try_from(n).expect("small") % tiles.len()].clone() }).collect());
+    let big = Board::new(big.name.clone(), big.memory, big.tiles);
+    let (send, news) = channel();
+    let (asks, _asked) = channel();
+    let newest = Newest::default();
+    let slot = Arc::clone(&newest);
+    let give = move |board: &Board| _ = slot.lock().expect("slot").replace(Box::new(board.clone()));
+    give(&big);
+    send.send(News::Facts).expect("open");
+    let typing = thread::spawn(move || {
+        for n in 0..200_u64 {
+            thread::sleep(Duration::from_millis(5));
+            send.send(News::Key(if n % 3 == 0 { Key::Right } else { Key::Down })).expect("open");
+            // Something an agent said in between.
+            let mut said = big.clone();
+            said.tiles.as_mut().expect("tiles")[0].mb += n;
+            give(&said);
+            send.send(News::Facts).expect("open");
+        }
+    });
+    let mut terminal = Terminal::new(TestBackend::new(200, 60)).expect("terminal");
+    let (mut times, mut began) = (vec![], Instant::now());
+    let draws = drive(&mut terminal, Theme::Dark, &news, &newest, &asks, |begin| {
+        if begin {
+            began = Instant::now();
+        } else {
+            times.push(began.elapsed());
+        }
+        Ok(())
+    });
+    typing.join().expect("typed");
+    assert!(draws.expect("drew") >= 2);
+    let limit = if cfg!(debug_assertions) { 250 } else { 16 };
+    times.sort();
+    let slow = times[times.len() * 19 / 20];
+    assert!(slow < Duration::from_millis(limit), "one in twenty draws took {slow:?} or longer");
+}
+
+/// The approved look of the tabs: every character, the meaning of every color, and where the tiles are.
+#[test]
+fn the_tabs_look_exactly_as_approved() {
+    let board = board();
+    let mut drawn = vec![];
+    for (name, width, height, keys) in TAB_PAGES {
+        let (_, picture) = tabs_at(&board, width, height, keys);
+        drawn.push((name, format!("{}\n\n=== colors ===\n{}\n\n=== tiles ===\n{}\n", picture.text(), picture.tones(), picture.grounds())));
+    }
+    compare_with_approved(&drawn);
+}
+
+#[test]
+fn what_an_agent_said_keeps_its_end_when_it_is_cut() {
+    use crate::words::{both_ends, cut};
+    use unicode_width::UnicodeWidthStr;
+    let said = "Allow: run the migration on staging";
+    assert_eq!(both_ends(said, 40), said);
+    // As little as possible is lost: the start is cut to the letter, the end keeps whole words.
+    assert_eq!(both_ends(said, 31), "Allow: run the migr… on staging");
+    assert_eq!(both_ends(said, 24), "Allow: run t… on staging");
+    for width in 1..40 {
+        assert!(both_ends(said, width).width() <= width, "{width}");
+    }
+    // One long word has no ends to keep.
+    assert_eq!(both_ends("Supercalifragilisticexpialidocious", 10), cut("Supercalifragilisticexpialidocious", 10));
+    // With a line to spare, a question that doesn't fit goes on instead of being cut.
+    let (_, picture) = tabs_at(&board(), 110, 34, &[]);
+    let text = picture.text();
+    let line = text.lines().position(|line| line.contains("Allow: run the migration on")).expect("the whole question");
+    assert!(text.lines().nth(line + 1).is_some_and(|next| next.contains("▌ staging")), "{text}");
+    assert!(tabs_at(&board(), 80, 24, &[]).1.text().contains("Allow: run the migrati… on staging"));
 }

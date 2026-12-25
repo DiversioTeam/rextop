@@ -1,7 +1,9 @@
 //! Every tab and what the agent in it is doing, for a program or an agent. Without the screen.
 
 use std::collections::BTreeMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 
+use look::{Board, Doing, Heard, Id, Name, Tile, Title, Worker};
 use serde_json::{Value, json};
 
 use crate::accounts::ANOTHER;
@@ -243,6 +245,62 @@ pub fn text(reading: &Reading) -> String {
     out.join("\n")
 }
 
+/// Names a tab on the screen. The same for as long as the tab is open. Sessions number their tabs on their own.
+fn id(session: &str, window: &str) -> Id {
+    let mut hasher = DefaultHasher::new();
+    (session, window).hash(&mut hasher);
+    Id(hasher.finish())
+}
+
+fn worker(agent: &Agent, now: i64) -> Worker {
+    let doing = match Group::of(agent, now) {
+        Group::NeedsYou if agent.state == "error" => Doing::Failed,
+        Group::NeedsYou => Doing::Asks,
+        Group::Finished => Doing::Finished,
+        Group::Working => Doing::Working,
+        Group::Quiet | Group::Other => Doing::Quiet,
+    };
+    // Every model of one maker starts with the same word, which says nothing beside the agent's name.
+    let short = |model: &String| Name::fit(model.strip_prefix("claude-").unwrap_or(model));
+    Worker {
+        app: Name::fit(called(&agent.app)),
+        doing,
+        minutes: known(agent.since).map(|since| u64::try_from((now - since) / 60).unwrap_or(0)),
+        says: Heard::fit(&agent.says),
+        helpers: u32::try_from(agent.parts.values().filter(|part| part.as_str() == "working").count()).unwrap_or(u32::MAX),
+        model: agent.model.as_ref().map(short),
+        effort: agent.effort.as_deref().map(Name::fit),
+        account: agent.account.as_ref().map(|account| look::Account {
+            label: Name::fit(&account.label),
+            checked: account.checked,
+            set_up_as: account.set_up_as.as_deref().map(Name::fit),
+        }),
+        folder: Heard::fit(&agent.folder),
+    }
+}
+
+/// Every tab of this machine, for the screen.
+#[must_use]
+pub fn board(reading: &Reading) -> Board {
+    let tile = |window: &Window| Tile {
+        id: id(window.session, window.window),
+        name: Title::fit(window.name),
+        workers: window.agents.iter().map(|(_, agent)| worker(agent, reading.now)).collect(),
+        mb: units(window.kb),
+        cpu: format!("{:.0}", window.cpu.max(0.0)).parse().unwrap_or(0),
+        programs: u32::try_from(window.programs).unwrap_or(u32::MAX),
+    };
+    let tiles = reading.tabs.as_ref().map(|tabs| windows(reading, tabs).iter().map(tile).collect());
+    Board::new(Name::fit(&reading.name), reading.memory, tiles)
+}
+
+/// The session and the tab behind a tile.
+#[must_use]
+pub fn place(reading: &Reading, tile: Id) -> Option<(String, String)> {
+    let tab = reading.tabs.as_ref()?.values().find(|tab| id(&tab.session, &tab.window) == tile)?;
+    Some((tab.session.clone(), tab.window.clone()))
+}
+
 /// A machine with every kind of tab, invented.
 #[cfg(test)]
 pub(crate) fn sample() -> Reading {
@@ -311,6 +369,26 @@ mod tests {
         assert_eq!(first["agents"][0]["account"], json!({"label": "Company", "checked": true, "set_up_as": "Personal"}));
         assert_eq!(first["agents"][1]["account"], Value::Null, "an account nobody named is not known, not empty");
         assert_eq!(first["agents"][1]["model"], Value::Null);
+    }
+
+    #[test]
+    fn the_screen_gets_the_same_tabs_in_the_same_order() {
+        let reading = sample();
+        let board = board(&reading);
+        assert_eq!(board.counts(), Some([1, 1, 1, 2, 1]));
+        let (session, window) = place(&reading, id("session:1", "window:3")).expect("a tab");
+        assert_eq!((session.as_str(), window.as_str()), ("session:1", "window:3"));
+        assert_eq!(place(&reading, id("session:1", "window:gone")), None);
+        // Two sessions may number their tabs alike. They are still two tabs.
+        let mut two = sample();
+        let other = Tab { session: "session:2".into(), window: "window:3".into(), label: "Elsewhere".into(), agent: None };
+        two.tabs.as_mut().expect("tabs").insert("block:z".to_owned(), other);
+        assert_ne!(id("session:1", "window:3"), id("session:2", "window:3"));
+        assert_eq!(place(&two, id("session:1", "window:3")), Some(("session:1".to_owned(), "window:3".to_owned())));
+        assert_eq!(place(&two, id("session:2", "window:3")), Some(("session:2".to_owned(), "window:3".to_owned())));
+        let mut silent = sample();
+        silent.tabs = None;
+        assert_eq!(super::board(&silent).counts(), None, "unknown tabs are not no tabs");
     }
 
     #[test]

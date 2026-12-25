@@ -23,7 +23,9 @@ Rules:
   When a field goes away or changes its meaning, count up its `version`.
 - Unknown is not zero. When the machine doesn't answer, say "can't tell".
 - It stays open for weeks: under 1% of one core, and nothing left behind when it ends.
-- `scripts/record-demo` makes the recording in the README again after the look changed.
+- Everything people can see is shown in the README: a new screen gets a recording there, and a new
+  command at least its name. `scripts/record-demo PATH [NAME...]` makes the recordings, again after
+  the look changed. A test checks that each one is in `docs/` and in the README.
 - This repository is public. Sample data is invented: no real names, paths or hosts.
 
 Releasing, only when the owner asks: set the version in `Cargo.toml` and merge. On a Mac,

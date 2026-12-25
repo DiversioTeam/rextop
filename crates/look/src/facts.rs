@@ -225,7 +225,7 @@ pub struct Memory {
 }
 
 impl Memory {
-    fn calm(&mut self, last: Self) {
+    pub(crate) fn calm(&mut self, last: Self) {
         let slack = if last.free_mb >= 10_000 { 750 } else { last.free_mb / 20 };
         if self.health() == last.health() && self.total_mb == last.total_mb && self.free_mb.abs_diff(last.free_mb) <= slack {
             self.free_mb = last.free_mb;

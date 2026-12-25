@@ -1,0 +1,106 @@
+
+  atlas  ● 30 GB free of 62.5
+
+  Needs you  3
+  ▌ Login page copy              2h   ▌ Billing webhooks            12m   ▌ Search reindex               3m
+  ▌ Stopped on an error               ▌ Allow: run the migration on       ▌ Allow: git push
+  ▌ Company · Claude sonnet-9         ▌ staging                           ▌ Personal · Codex gpt-9
+  ▌ shop-web                 410 MB   ▌ Company · Claude opus-9  1.2 GB   ▌ notes                    640 MB
+
+  Finished  2
+  ▌ Docs cleanup                 8m   ▌ Invoice export              25m
+  ▌ Rewrote the install guide         ▌ No summary
+  ▌ Company · Claude sonnet-9         ▌ Personal · Pi gpt-9
+  ▌ handbook                 380 MB   ▌ billing                  290 MB
+
+  Working  3
+  █ Flaky test hunt              6m   ▌ Api rate limits             41m   ▌ Schema review               19m
+  █ Reading 14 files                  ▌ Running the test suite            ▌ Comparing the two migrations
+  █ Personal, not Company             ▌ Company · Claude opus-9 high      ▌ Company · Codex gpt-9 high
+  █ Codex gpt-9 high         1.1 GB   ▌ shop-api · 1.8 cores     2.4 GB   ▌ shop-api · 4% of a core  900 MB
+
+  Quiet  5 · 3.1 GB  ▾
+  ▌ Trip planning               11h   ▌ Release notes               29h   ▌ Payments refactor            2d
+  ▌ Personal · Claude …      610 MB   ▌ Company · Claude …       240 MB   ▌ Company · Claude opus-9  1.9 GB
+
+  ▌ Old spike                    3d   ▌ Design tokens                4d
+  ▌ Antigravity · nothing running     ▌ Personal · Codex gpt-9   330 MB
+
+  Other tabs  4 · 2.3 GB  ▸
+
+
+
+
+  arrows move   enter details   g show in Rex   q quit
+
+=== colors ===
+
+  .....  G GG GG GGGG dd dddd
+
+  AAAAA AAA  d
+  A ..... .... ....              ..   A ....... ........            ...   A ...... .......               ..
+  A AAAAAAA AA AA AAAAA               A ...... ... ... ......... ..       A ...... ... ....
+  A ddddddd d dddddd dddddddd         A .......                           A dddddddd d ddddd ddddd
+  A dddddddd                 ddd dd   A ddddddd d dddddd dddddd  ddd dd   A ddddd                    ddd dd
+
+  GGGGGGGG  d
+  G .... .......                 dd   G ....... ......              ddd
+  G ....... ... ....... .....         G dd ddddddd
+  G ddddddd d dddddd dddddddd         G dddddddd d dd ddddd
+  G dddddddd                 ddd dd   G ddddddd                  ddd dd
+
+  BBBBBBB  d
+  B ..... .... ....              ..   B ... .... ......             ddd   B ...... ......               ddd
+  B ....... .. .....                  B ....... ... .... .....            B ......... ... ... ..........
+  B ......... ... .......             B ddddddd d dddddd dddddd dddd      B ddddddd d ddddd ddddd dddd
+  B ..... ..... ....         ... ..   B dddddddd d ddd ddddd     ddd dd   B dddddddd d dd dd d dddd  ddd dd
+
+  ddddd  d d ddd dd  d
+  d .... ........               ddd   d ....... .....               ddd   d ........ ........            dd
+  d dddddddd d dddddd d      ddd dd   d ddddddd d dddddd d       ddd dd   d ddddddd d dddddd dddddd  ddd dd
+
+  d ... .....                    dd   d ...... ......                dd
+  d ddddddddddd d ddddddd ddddddd     d dddddddd d ddddd ddddd   ddd dd
+
+  ddddd dddd  d d ddd dd  d
+
+
+
+
+  ...... dddd   ..... ddddddd   . dddd dd ddd   . dddd
+
+=== tiles ===
+
+
+
+
+  tttttttttttttttttttttttttttttttttt  tttttttttttttttttttttttttttttttttt  tttttttttttttttttttttttttttttttttt
+  tttttttttttttttttttttttttttttttttt  tttttttttttttttttttttttttttttttttt  tttttttttttttttttttttttttttttttttt
+  tttttttttttttttttttttttttttttttttt  tttttttttttttttttttttttttttttttttt  tttttttttttttttttttttttttttttttttt
+  tttttttttttttttttttttttttttttttttt  tttttttttttttttttttttttttttttttttt  tttttttttttttttttttttttttttttttttt
+
+
+  tttttttttttttttttttttttttttttttttt  tttttttttttttttttttttttttttttttttt
+  tttttttttttttttttttttttttttttttttt  tttttttttttttttttttttttttttttttttt
+  tttttttttttttttttttttttttttttttttt  tttttttttttttttttttttttttttttttttt
+  tttttttttttttttttttttttttttttttttt  tttttttttttttttttttttttttttttttttt
+
+
+  ppPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP  tttttttttttttttttttttttttttttttttt  tttttttttttttttttttttttttttttttttt
+  pppppppppppppppppppppppppppppppppp  tttttttttttttttttttttttttttttttttt  tttttttttttttttttttttttttttttttttt
+  pppppppppppppppppppppppppppppppppp  tttttttttttttttttttttttttttttttttt  tttttttttttttttttttttttttttttttttt
+  pppppppppppppppppppppppppppppppppp  tttttttttttttttttttttttttttttttttt  tttttttttttttttttttttttttttttttttt
+
+
+  tttttttttttttttttttttttttttttttttt  tttttttttttttttttttttttttttttttttt  tttttttttttttttttttttttttttttttttt
+  tttttttttttttttttttttttttttttttttt  tttttttttttttttttttttttttttttttttt  tttttttttttttttttttttttttttttttttt
+
+  tttttttttttttttttttttttttttttttttt  tttttttttttttttttttttttttttttttttt
+  tttttttttttttttttttttttttttttttttt  tttttttttttttttttttttttttttttttttt
+
+
+
+
+
+
+
