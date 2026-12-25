@@ -236,6 +236,29 @@ fn memory_that_trembles_does_not_move_the_screen() {
 }
 
 #[test]
+fn tabs_without_an_agent_do_not_trade_places_over_a_few_megabytes() {
+    let shells = |first: u64, second: u64| {
+        let mut tiles = board().tiles.expect("tiles");
+        tiles.retain(|tile| tile.lead().is_none());
+        tiles.truncate(2);
+        (tiles[0].mb, tiles[1].mb) = (first, second);
+        (tiles[0].name, tiles[1].name) = (crate::Title::fit("Logs"), crate::Title::fit("Scratch"));
+        Board::new(crate::words!(Name, "atlas"), board().memory, Some(tiles))
+    };
+    let names = |board: &Board| board.tiles.iter().flatten().map(|tile| tile.name.as_str().to_owned()).collect::<Vec<_>>();
+    let last = shells(500, 495);
+    assert_eq!(names(&last), ["Logs", "Scratch"]);
+    // The next reading has them the other way round by a hair. The sizes on screen stay, so the order must too.
+    let mut next = shells(495, 500);
+    next.calm(&last);
+    assert_eq!(names(&next), ["Logs", "Scratch"]);
+    // A real change does move them.
+    let mut grown = shells(495, 900);
+    grown.calm(&last);
+    assert_eq!(names(&grown), ["Scratch", "Logs"]);
+}
+
+#[test]
 fn a_clean_up_never_grows_or_outlives_its_reading() {
     let now = facts();
     let (mut view, _) = at(&now, 80, 24, &[Key::Space, Key::Char('c')]);

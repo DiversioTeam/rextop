@@ -139,7 +139,14 @@ impl Board {
     /// Sorts by who has the next move: whoever waits longest for the owner first, and what just finished before what
     /// finished earlier. The app has no say in the order.
     #[must_use]
-    pub fn new(name: Name, memory: Memory, mut tiles: Option<Vec<Tile>>) -> Self {
+    pub fn new(name: Name, memory: Memory, tiles: Option<Vec<Tile>>) -> Self {
+        let mut board = Self { name, memory, tiles, reach: false };
+        board.sort();
+        board
+    }
+
+    fn sort(&mut self) {
+        let tiles = &mut self.tiles;
         // Within a group: an agent on the wrong account first, because every minute there spends the wrong plan. Then the
         // longest wait, or the newest news. Without a time, after those with one.
         let place = |worker: &Worker| {
@@ -152,14 +159,13 @@ impl Board {
         for tile in tiles.iter_mut().flatten() {
             tile.workers.sort_by_key(place);
         }
-        if let Some(tiles) = &mut tiles {
+        if let Some(tiles) = tiles {
             tiles.sort_by(|a, b| {
                 // Tabs without an agent have no news, so the biggest comes first.
                 let key = |tile: &Tile| tile.lead().map_or((Turn::Other, true, u64::MAX - tile.mb), |lead| (place(lead).0, !tile.wrong(), place(lead).2));
                 key(a).cmp(&key(b)).then_with(|| a.name.as_str().cmp(b.name.as_str())).then_with(|| a.id.cmp(&b.id))
             });
         }
-        Self { name, memory, tiles, reach: false }
     }
 
     /// The machine they are on.
@@ -209,5 +215,7 @@ impl Board {
                 tile.cpu = old.cpu;
             }
         }
+        // The order follows the sizes that are shown, or two tabs would trade places over a few megabytes.
+        self.sort();
     }
 }
