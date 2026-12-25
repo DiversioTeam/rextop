@@ -85,9 +85,11 @@ pub(crate) trait Shown: PartialEq + Send + 'static {
         false
     }
     /// A key for a tab was not pressed, because it was typed at another screen. What the screen says about it.
-    fn dropped(view: &mut Self::View, _key: Key) {
+    fn dropped(&self, view: &mut Self::View, _key: Key, _typed: Instant) {
         Self::say(view, crate::words!(Fact, "Screen changed. Press that key again"));
     }
+    /// The drawing that `draw` made is on the terminal now. What appeared with it has been readable from here on.
+    fn flushed(_view: &mut Self::View) {}
     /// The same as `press`, for a key with the time it was typed: how long a question was read counts from there.
     fn press_at(&self, view: &mut Self::View, key: Key, _typed: Instant) -> Option<Ask> {
         self.press(view, key)
@@ -170,8 +172,15 @@ impl Shown for Board {
         matches!(key, Key::Char('1'..='9' | 'g'))
     }
 
-    fn dropped(view: &mut Grid, key: Key) {
-        view.dropped(key);
+    fn dropped(&self, view: &mut Grid, key: Key, typed: Instant) {
+        // While Rex gives no answer nothing moves and nothing is taken back, whatever is typed.
+        if self.tiles.is_some() {
+            view.dropped(key, typed);
+        }
+    }
+
+    fn flushed(view: &mut Grid) {
+        view.flushed();
     }
 
     fn press_at(&self, view: &mut Grid, key: Key, typed: Instant) -> Option<Ask> {
@@ -340,6 +349,8 @@ where
                 })
                 .map_err(io::Error::other)?;
             around(false)?;
+            // Only now can it be read: a slow terminal must not count as reading time.
+            S::flushed(view);
             draws += 1;
             dirty = false;
             // Against the last finished drawing: a key handled since may itself have changed what keys mean, as
@@ -380,7 +391,10 @@ where
                     let unread = typed.elapsed() > STALE || (typed < shown.0 && shown.1) || undrawn;
                     if unread && S::heads_for_a_tab(pressed) {
                         // Not pressed at all: a number moves the cursor, and the next g would go by it.
-                        S::dropped(view, pressed);
+                        match &facts {
+                            Some(facts) => facts.dropped(view, pressed, typed),
+                            None => S::say(view, crate::words!(Fact, "Screen changed. Press that key again")),
+                        }
                         continue;
                     }
                     let ask = match &facts {

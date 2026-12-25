@@ -937,9 +937,9 @@ fn an_account_that_is_not_the_expected_one_says_so_in_words() {
     tiles.iter_mut().find(|tile| tile.name.as_str() == "Trip planning").expect("a quiet tab").workers[0].account = tiles_wrong_account();
     let closed = Board::new(closed.name.clone(), closed.memory, closed.tiles.take());
     let text = tabs_at(&closed, 45, 44, &[]).1.text();
-    assert!(text.contains("Quiet  5 · 1 on the wrong account  ▸"), "{text}");
+    assert!(text.contains("Quiet  5 · w 1 on the wrong account  ▸"), "{text}");
     let text = tabs_at(&closed, 80, 34, &[]).1.text();
-    assert!(text.contains("Quiet  5 · 3.1 GB · 1 on the wrong account  ▸"), "{text}");
+    assert!(text.contains("Quiet  5 · 3.1 GB · w 1 on the wrong account  ▸"), "{text}");
     // A tile without a line for the other agents still says that there are some.
     assert!(text.contains("Schema review · 2 agents"), "{text}");
 }
@@ -1444,7 +1444,7 @@ fn the_words_after_a_key_say_what_to_do_next() {
     // w picks, and says how to go on.
     let (mut view, _) = tabs_at(&board, 38, 20, &[]);
     view.press(Key::Char('w'), &board);
-    assert!(view.draw(&board, 38, 20).text().contains("g goes to Flaky test hunt"));
+    assert!(view.draw(&board, 38, 20).text().contains("g shows Flaky test hunt in Rex"));
     // A number nobody has names the keys that work.
     view.press(Key::Char('9'), &board);
     assert!(view.draw(&board, 38, 20).text().contains("No 9 here. Arrows pick, g goes"));
@@ -2088,10 +2088,16 @@ fn a_key_acts_only_on_a_screen_that_was_there_when_it_was_typed() {
             // `News::Facts` among them stands for a moment in which the screen is drawn.
             for news in arrive {
                 let pause = matches!(news, News::Facts);
+                // A key with a time still ahead stands for "typed now": it gets the moment it is sent, as a real
+                // key gets the moment it is read. A time in the past is meant, and stays.
+                let news = match news {
+                    News::Key(key, at) if at > Instant::now() => News::Key(key, Instant::now()),
+                    other => other,
+                };
                 send.send(news).expect("open");
                 if pause {
                     // Long enough for a drawing also when every core of the machine is busy with other tests.
-                    thread::sleep(Duration::from_millis(600));
+                    thread::sleep(Duration::from_millis(1500));
                 }
             }
             thread::sleep(Duration::from_millis(300));
@@ -2124,14 +2130,14 @@ fn a_key_acts_only_on_a_screen_that_was_there_when_it_was_typed() {
     assert_eq!(asked, 1, "{text}");
     // Enter opened a tab's page and it was drawn. Esc left it, and a number came with the esc: the page was still
     // what the person saw, and a number does nothing there. Nothing goes.
-    let soon = Instant::now() + Duration::from_millis(1200);
+    let soon = Instant::now() + Duration::from_millis(3000);
     let (went, text) = went_with(None, vec![News::Key(Key::Enter, soon), News::Facts, News::Key(Key::Esc, soon), News::Key(Key::Char('2'), soon)]);
     assert_eq!(went, Vec::<String>::new(), "{text}");
     assert!(text.contains("Screen changed. Press that key again"), "{text}");
     // A new size and a number, then g on the screen that came of it: the dropped number moved no cursor.
-    let later = Instant::now() + Duration::from_millis(900);
-    let (went, text) = went_with(None, vec![News::Resized, News::Key(Key::Char('2'), Instant::now()), News::Key(Key::Char('g'), later)]);
-    assert!(went.is_empty() || went == ["Login page copy"], "{went:?}\n{text}");
+    let later = Instant::now() + Duration::from_millis(4000);
+    let (went, text) = went_with(None, vec![News::Resized, News::Key(Key::Char('2'), Instant::now()), News::Facts, News::Key(Key::Char('g'), later)]);
+    assert_eq!(went, ["Login page copy"], "{text}");
     // The plain case goes.
     let (asked, text) = asked_after(vec![News::Key(Key::Char('2'), Instant::now() + Duration::from_millis(300))]);
     assert_eq!(asked, 1, "{text}");
@@ -2301,7 +2307,7 @@ fn m_lists_the_tabs_by_memory_and_changes_no_number() {
     let (mut view, _) = tabs_at(&board, 100, 34, &[Key::Right, Key::Char('m')]);
     let text = view.draw(&board, 100, 34).text();
     assert!(text.lines().any(|line| line.starts_with("▌ 7 Api rate limits")), "{text}");
-    assert!(text.contains("g goes to Api rate limits"), "{text}");
+    assert!(text.contains("g shows Api rate limits in Rex"), "{text}");
     assert!(text.lines().last().is_some_and(|keys| keys.contains("m tiles")), "{text}");
     assert_eq!(goes_to(&mut view, Key::Char('g'), &board).as_deref(), Some("Api rate limits"));
     // While the list is open the cursor stays on its tab, wherever the row goes.
@@ -2442,7 +2448,7 @@ fn the_largest_tab_is_the_same_one_everywhere() {
     assert!(small.contains("m largest: Api rate limits 2.4 GB"), "{small}");
     let (mut view, _) = tabs_at(&board, 38, 20, &[Key::Char('m')]);
     let list = view.draw(&board, 38, 20).text();
-    assert!(list.contains("g goes to Api rate limits"), "{list}");
+    assert!(list.contains("g shows Api rate limits in Rex"), "{list}");
     assert_eq!(goes_to(&mut view, Key::Char('g'), &board).as_deref(), Some("Api rate limits"));
 }
 
@@ -2527,7 +2533,7 @@ fn a_dropped_key_leaves_no_question_that_was_not_its_own() {
     assert_eq!(view.press(Key::Char('g'), &board), None);
     assert!(view.draw(&board, 100, 34).text().contains("Press g again"));
     // A number was typed at another screen and is dropped. The screen says so, not "press g".
-    view.dropped(Key::Char('2'));
+    view.dropped(Key::Char('2'), Instant::now());
     let text = view.draw(&board, 100, 34).text();
     assert!(text.contains("Screen changed. Press that key again") && !text.contains("Press g again"), "{text}");
     // The same key that was asked back keeps its question: pressing it again is what both say.
@@ -2535,13 +2541,13 @@ fn a_dropped_key_leaves_no_question_that_was_not_its_own() {
     view.press(Key::Char('m'), &board);
     view.press(Key::Char('g'), &board);
     view.draw(&board, 100, 34);
-    view.dropped(Key::Char('g'));
+    view.dropped(Key::Char('g'), Instant::now());
     assert!(view.draw(&board, 100, 34).text().contains("Press g again"));
     // On a tab's page a number does nothing, so nobody is told to press it again.
     let (mut view, _) = tabs_at(&board, 100, 34, &[Key::Enter]);
-    view.dropped(Key::Char('3'));
+    view.dropped(Key::Char('3'), Instant::now());
     assert!(!view.draw(&board, 100, 34).text().contains("Press that key again"));
-    view.dropped(Key::Char('g'));
+    view.dropped(Key::Char('g'), Instant::now());
     assert!(view.draw(&board, 100, 34).text().contains("Press that key again"));
 }
 
@@ -2560,12 +2566,19 @@ fn a_question_counts_time_from_when_keys_were_typed() {
     view.later(Duration::from_secs(1));
     let early = Instant::now().checked_sub(Duration::from_millis(500)).expect("half a second ago");
     assert_eq!(view.press_at(Key::Char('g'), &board, early), None, "typed 0.5 s after the question appeared");
-    // A held key: each repeat was typed a tenth of a second after the last, however late they are handled.
+    // A held key: each repeat was typed a tenth of a second after the last, however late they are handled. The
+    // question has been on screen long enough, and still a repeat is no answer.
     let (mut view, _) = tabs_at(&board, 100, 34, &[]);
-    ask(&mut view);
+    let start = Instant::now().checked_sub(Duration::from_secs(3)).expect("a while ago");
+    view.press(Key::Char('m'), &board);
+    assert_eq!(view.press_at(Key::Char('g'), &board, start), None);
+    view.draw(&board, 100, 34);
     view.later(Duration::from_secs(2));
-    let first = Instant::now().checked_sub(Duration::from_millis(400)).expect("a moment ago");
-    assert_eq!(view.press_at(Key::Char('2'), &board, first).map(|_| ()), Some(()), "another key takes the question back and goes");
+    for tenth in 1..=5 {
+        let typed = start + Duration::from_millis(tenth * 100);
+        assert_eq!(view.press_at(Key::Char('g'), &board, typed), None, "repeat {tenth}, handled seconds later");
+        view.draw(&board, 100, 34);
+    }
     let (mut view, _) = tabs_at(&board, 100, 34, &[]);
     ask(&mut view);
     view.later(Duration::from_secs(2));
@@ -2589,6 +2602,10 @@ fn a_question_is_still_owed_after_a_key_while_rex_was_silent() {
     assert!(text.contains("Now on Api rate limits. Press g again"), "{text}");
     // And g right away is still too early to be an answer.
     assert_eq!(view.press(Key::Char('g'), &board), None);
+    // While Rex is silent the question is owed, not shown: its key does nothing just then.
+    view.draw(&board, 100, 34);
+    let quiet = view.draw(&silent, 100, 34).text();
+    assert!(quiet.contains("Rex isn't answering") && !quiet.contains("Press g again"), "{quiet}");
 }
 
 #[test]
@@ -2645,8 +2662,12 @@ fn the_list_keeps_a_processor_figure_however_narrow() {
     assert!(text.contains("Most memory first   almost idle"), "{text}");
     // Where a row can say only one word about a wrong account, the line above the keys says the rest.
     let middle = tabs_at(&board, 64, 34, &[Key::Char('m')]).1.text();
-    assert!(middle.lines().any(|row| row.contains("Flaky test hunt") && row.trim_end().ends_with("wrong account")), "{middle}");
-    assert!(!middle.contains("w 1 on the wrong account"), "the row says it, so the line doesn't\n{middle}");
+    assert!(middle.lines().any(|row| row.contains("Flaky test hunt") && row.trim_end().ends_with("working · wrong")), "{middle}");
+    assert!(middle.contains("w 1 on the wrong account"), "one word explains nothing, so the line says the rest\n{middle}");
+    // With a little more room the row says whose it is, and the line has nothing to add.
+    let roomier = tabs_at(&board, 70, 34, &[Key::Char('m')]).1.text();
+    assert!(roomier.lines().any(|row| row.contains("Flaky test hunt") && row.trim_end().ends_with("working · wrong acct")), "{roomier}");
+    assert!(!roomier.contains("w 1 on the wrong account"), "{roomier}");
     // At phone width the state column has ten letters: enough to say whose row it is.
     let phone = tabs_at(&board, 44, 40, &[Key::Char('m')]).1.text();
     assert!(phone.lines().any(|row| row.contains("Flaky test hunt") && row.trim_end().ends_with("wrong acct")), "{phone}");
@@ -2686,29 +2707,102 @@ fn a_tab_without_a_number_says_how_to_get_into_it() {
     let (mut view, list) = tabs_at(&board, 44, 40, &[Key::Char('m'), Key::Down, Key::Down]);
     let text = list.text();
     assert!(text.lines().any(|line| line.starts_with("▌   Payments refactor")), "{text}");
-    assert!(text.contains("g goes to Payments refactor"), "{text}");
+    assert!(text.contains("g shows Payments refactor in Rex"), "{text}");
     assert_eq!(goes_to(&mut view, Key::Char('g'), &board).as_deref(), Some("Payments refactor"));
     // Back on the tiles the cursor is still on that tab, which has no number there either.
     let (_, tiles) = tabs_at(&board, 44, 40, &[Key::Char('m'), Key::Down, Key::Down, Key::Char('m')]);
-    assert!(tiles.text().contains("g goes to Payments refactor"), "{}", tiles.text());
+    assert!(tiles.text().contains("g shows Payments refactor in Rex"), "{}", tiles.text());
     // A tab with a number needs no such line: its number is the way in.
     let (_, first) = tabs_at(&board, 44, 40, &[Key::Down]);
-    assert!(!first.text().contains("g goes to"), "{}", first.text());
+    assert!(!first.text().contains("g shows"), "{}", first.text());
     // What is said under the list is never read as one more row: an empty line stands between.
     for (width, height) in [(80, 24), (38, 20), (44, 24)] {
         let text = tabs_at(&board, width, height, &[Key::Char('m')]).1.text();
         let lines: Vec<&str> = text.lines().collect();
-        let said = lines.iter().position(|line| line.contains("g goes to Api rate limits")).expect("the line");
+        let said = lines.iter().position(|line| line.contains("g shows Api rate limits in Rex")).expect("the line");
         assert!(lines[said - 1].trim().is_empty(), "{width}x{height}\n{text}");
     }
     // In the list, w says which account, where the row has no room to.
     let (_, picked) = tabs_at(&board, 38, 30, &[Key::Char('m'), Key::Char('w')]);
-    assert!(picked.text().contains("Personal, not Company: g goes"), "{}", picked.text());
+    assert!(picked.text().contains("Personal, not Company: g shows"), "{}", picked.text());
     let roomy = tabs_at(&board, 44, 40, &[Key::Char('m'), Key::Char('w')]).1.text();
-    assert!(roomy.contains("Personal, not Company. g goes there"), "{roomy}");
+    assert!(roomy.contains("Personal, not Company: g shows"), "{roomy}");
     // The way back and the way out are named on the narrowest list too, from any terminal.
     assert!(picked.text().lines().last().is_some_and(|keys| keys.contains("m tiles") && keys.trim_end().ends_with("q quit")), "{}", picked.text());
     // What is out of sight says how many first, so "more" is not read as more of the same.
     let small = tabs_at(&board, 38, 20, &[]).1.text();
     assert!(small.contains("↓ 14 more · w 1 on the wrong account"), "{small}");
+}
+
+#[test]
+fn a_dropped_key_is_still_a_press_and_never_talks_over_an_answer() {
+    let board = board();
+    let ask = |view: &mut Grid| {
+        view.press(Key::Char('m'), &board);
+        assert_eq!(view.press(Key::Char('g'), &board), None);
+        view.draw(&board, 100, 34);
+        view.flushed();
+    };
+    // A held key: its repeats were dropped while a drawing was slow. The next one comes a tenth of a second
+    // after the last of them, and is no answer.
+    let (mut view, _) = tabs_at(&board, 100, 34, &[]);
+    ask(&mut view);
+    view.later(Duration::from_secs(2));
+    let now = Instant::now();
+    view.dropped(Key::Char('g'), now.checked_sub(Duration::from_millis(100)).expect("a moment ago"));
+    assert_eq!(view.press_at(Key::Char('g'), &board, now), None, "0.1 s after the press that was dropped");
+    // The same key, pressed properly a while later, is an answer.
+    view.later(Duration::from_secs(1));
+    assert!(view.press(Key::Char('g'), &board).is_some());
+
+    // A number pressed twice in one go: the second is dropped, and "Going to" stays. "Press that key again" there
+    // would have the person type the number into the agent's own prompt.
+    let (mut view, _) = tabs_at(&board, 80, 24, &[]);
+    assert!(view.press(Key::Char('2'), &board).is_some());
+    view.dropped(Key::Char('2'), Instant::now());
+    let text = view.draw(&board, 80, 24).text();
+    assert!(text.contains("Going to Billing webhooks") && !text.contains("Press that key again"), "{text}");
+
+    // w found no tab on the wrong account and said so. A g that came with it is dropped, and does not replace
+    // that answer with "press again": pressing again would go to a tab nobody asked for.
+    let fine = Board { tiles: board.tiles.as_ref().map(|tiles| tiles.iter().filter(|tile| !tile.wrong()).cloned().collect()), ..board.clone() };
+    let (mut view, _) = tabs_at(&fine, 80, 24, &[]);
+    view.press(Key::Char('w'), &fine);
+    view.dropped(Key::Char('g'), Instant::now());
+    let text = view.draw(&fine, 80, 24).text();
+    assert!(text.contains("No wrong account found") && !text.contains("Press that key again"), "{text}");
+}
+
+#[test]
+fn reading_time_counts_from_when_the_drawing_was_on_the_terminal() {
+    let board = board();
+    let (mut view, _) = tabs_at(&board, 100, 34, &[]);
+    view.press(Key::Char('m'), &board);
+    assert_eq!(view.press(Key::Char('g'), &board), None);
+    // The question is drawn, and the terminal takes a second to show it.
+    view.draw(&board, 100, 34);
+    view.later(Duration::from_secs(1));
+    view.flushed();
+    // A press right after it appeared was not read, however long ago the drawing began.
+    assert_eq!(view.press(Key::Char('g'), &board), None);
+    view.draw(&board, 100, 34);
+    view.flushed();
+    view.later(Duration::from_secs(1));
+    assert!(view.press(Key::Char('g'), &board).is_some());
+}
+
+#[test]
+fn the_words_for_g_say_what_it_does_from_this_terminal() {
+    // From another terminal Rex is told to show the tab. Nothing there says the person "goes" anywhere.
+    let outside = board();
+    let text = tabs_at(&outside, 44, 40, &[Key::Char('m'), Key::Down, Key::Down]).1.text();
+    assert!(text.contains("g shows Payments refactor in Rex") && !text.contains("g goes"), "{text}");
+    let text = tabs_at(&outside, 44, 40, &[Key::Char('m'), Key::Char('w')]).1.text();
+    assert!(text.contains("Personal, not Company: g shows") && !text.contains("g goes"), "{text}");
+    // Inside Rex the app goes there.
+    let inside = board().reach(true);
+    let text = tabs_at(&inside, 44, 40, &[Key::Char('m'), Key::Down, Key::Down]).1.text();
+    assert!(text.contains("g goes to Payments refactor"), "{text}");
+    let text = tabs_at(&inside, 44, 40, &[Key::Char('m'), Key::Char('w')]).1.text();
+    assert!(text.contains("Personal, not Company. g goes there"), "{text}");
 }

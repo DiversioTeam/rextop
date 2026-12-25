@@ -471,8 +471,17 @@ fn reason(tile: &Tile, of: u32, room: usize) -> (String, bool, bool) {
         // list says the rest on the line above the keys. Anybody else is on the wrong account first of all.
         let waits = matches!(worker.doing, Doing::Asks | Doing::Failed);
         let brief = join(&[short, "wrong"]);
+        // With one word more it says whose row it is ("working · wrong acct"). With "wrong" alone the line
+        // above the keys says the rest.
+        let named = join(&[short, "wrong acct"]);
+        if fits(&named) {
+            return (named, true, true);
+        }
+        if fits(&brief) {
+            return (brief, true, false);
+        }
         if waits {
-            return (if fits(&brief) { brief } else { short.to_owned() }, true, false);
+            return (short.to_owned(), true, false);
         }
         return match ["wrong account", "wrong acct"].into_iter().find(|form| form.len() <= room) {
             Some(form) => (form.to_owned(), true, true),
@@ -601,6 +610,10 @@ impl Plan<'_> {
 pub struct Grid {
     /// When the key in hand was typed.
     typed: Instant,
+    /// A question appeared in the last drawing, and that drawing is not known to be on the terminal yet.
+    fresh: bool,
+    /// Since when Rex has said there are no tabs.
+    emptied: Option<Instant>,
     page: Page,
     spot: Option<Spot>,
     /// The first band on screen.
@@ -655,6 +668,8 @@ impl Default for Grid {
     fn default() -> Self {
         Self {
             typed: Instant::now(),
+            fresh: false,
+            emptied: None,
             page: Page::Tiles,
             spot: None,
             top: 0,
@@ -858,7 +873,7 @@ impl Grid {
         let now = Instant::now();
         for at in 0..NUMBERED {
             if self.slots[at].is_some_and(|id| board.tile(id).is_none()) {
-                (self.slots[at], self.freed[at]) = (None, Some(now));
+                (self.slots[at], self.freed[at]) = (None, Some(self.emptied.unwrap_or(now)));
             }
         }
         // Whoever waits for the owner gets a number first.
@@ -914,15 +929,40 @@ impl Grid {
 
     /// A key for a tab was typed at another screen than the one it reaches, and is not pressed. A question it
     /// would not have answered is taken back, so the words about the dropped key are what the screen says.
-    pub(crate) fn dropped(&mut self, key: Key) {
-        if self.question.as_ref().is_some_and(|question| question.key != key) {
-            self.question = None;
+    pub(crate) fn dropped(&mut self, key: Key, typed: Instant) {
+        match &mut self.question {
+            // The same key, dropped: still a press of it. A held key must not look patient because its repeats
+            // were dropped while a drawing was slow.
+            Some(question) if question.key == key => question.pressed = question.pressed.max(typed),
+            Some(_) => self.question = None,
+            None => {}
+        }
+        // Something was said a moment ago by the key before this one, as "No tab is on the wrong account". That is
+        // the answer to read. "Press that key again" on top of it would send the person where they did not ask to go.
+        if self.note.as_ref().is_some_and(|(_, since)| since.elapsed() < Duration::from_millis(500)) {
+            return;
         }
         // On a tab's page a number does nothing, so there is nothing to press again.
         if matches!(self.page, Page::Open(_)) && matches!(key, Key::Char('1'..='9')) {
             return;
         }
         self.say(crate::words!(Fact, "Screen changed. Press that key again"));
+    }
+
+    /// The drawing is on the terminal. A question that appeared with it can be read from now, not from when the
+    /// drawing was begun: a slow terminal is not reading time.
+    pub(crate) fn flushed(&mut self) {
+        if std::mem::take(&mut self.fresh)
+            && let Some(question) = &mut self.question
+        {
+            question.shown = Some(Instant::now());
+        }
+    }
+
+    /// What `g` does from here, in the words of the keys: inside Rex it goes to the tab, from any other terminal
+    /// Rex is told to show it.
+    fn g_to(&self, name: &str) -> Fact {
+        if self.reach.0 { crate::words!(Fact, "g goes to {}", name) } else { crate::words!(Fact, "g shows {} in Rex", name) }
     }
 
     /// Handles a key that was typed at `typed`. How long a question was on screen before its answer, and how far
@@ -1029,7 +1069,7 @@ impl Grid {
                     self.order.clear();
                     if let Some(top) = self.rank(board).first().copied() {
                         (self.spot, self.first, self.fell) = (Some(Spot::Tile(top.id)), 0, false);
-                        self.say(crate::words!(Fact, "g goes to {}", self.named(top, 10)));
+                        self.say(self.g_to(&self.named(top, 16)));
                     }
                 } else if let Some(tile) = self.picked(board) {
                     self.back(tile.id, tile.turn());
@@ -1066,9 +1106,10 @@ impl Grid {
                         let label = tile.workers.iter().find(|worker| worker.wrong()).and_then(|worker| worker.account.as_ref()).map(|found| account(found).0);
                         let room = self.size.0.saturating_sub(4);
                         match label.filter(|_| self.ranked) {
-                            Some(label) if label.width() + 14 <= room => self.say(crate::words!(Fact, "{}. g goes there", label)),
-                            Some(label) if label.width() + 9 <= room => self.say(crate::words!(Fact, "{}: g goes", label)),
-                            _ => self.say(crate::words!(Fact, "g goes to {}", self.named(tile, 10))),
+                            Some(label) if self.reach.0 && label.width() + 14 <= room => self.say(crate::words!(Fact, "{}. g goes there", label)),
+                            Some(label) if self.reach.0 && label.width() + 9 <= room => self.say(crate::words!(Fact, "{}: g goes", label)),
+                            Some(label) if !self.reach.0 && label.width() + 10 <= room => self.say(crate::words!(Fact, "{}: g shows", label)),
+                            _ => self.say(self.g_to(&self.named(tile, 16))),
                         }
                     }
                     None => {
@@ -1123,7 +1164,8 @@ impl Grid {
         let mb = held;
         let held = if mb > 0 { format!(" · {}", gb(mb)) } else { String::new() };
         // A closed group hides its tabs, but never that one of them is on the wrong account.
-        let wrong = if *open == Some(false) && astray > 0 { format!(" · {astray} on the wrong account") } else { String::new() };
+        // With the key that finds it: a closed group is the one place such a tab can be on screen and not be seen.
+        let wrong = if *open == Some(false) && astray > 0 { format!(" · w {astray} on the wrong account") } else { String::new() };
         let start = Line::default().add(tone, if picked { "▌ " } else { "  " }).bold(tone, name).add(Tone::Dim, format!("  {count}"));
         // Where both don't fit, the account matters more than the memory.
         let held = if start.width() + held.width() + wrong.width() + mark.width() <= width { held } else { String::new() };
@@ -1148,7 +1190,8 @@ impl Grid {
         if let Some(text) = empty {
             out.extend(wrap(text, (width - 4).min(60)).into_iter().map(|text| Line::default().add(Tone::Plain, format!("  {text}"))));
             out.resize_with(height - 2, Line::default);
-            out.extend([self.status(width), hints(&[("q", "quit")], width)]);
+            let silent = board.tiles.is_none() && self.question.is_some();
+            out.extend([if silent { Line::default() } else { self.status(width) }, hints(&[("q", "quit")], width)]);
             return out;
         }
         let plan = self.plan(board, width, room);
@@ -1481,11 +1524,14 @@ impl Grid {
     /// to name `g`, and the tab's name may be cut where it stands.
     fn way_in(&self, board: &Board, width: usize) -> Option<Line> {
         let tile = self.picked(board)?;
-        if self.slots.contains(&Some(tile.id)) || matches!(self.page, Page::Open(_)) {
+        // Not where g would first ask which tab is meant: after the cursor's tab closed and the cursor fell here.
+        if self.slots.contains(&Some(tile.id)) || matches!(self.page, Page::Open(_)) || self.fell {
             return None;
         }
-        let name = cut(tile.name.as_str(), width.saturating_sub(4 + 10));
-        Some(Line::default().add(Tone::Plain, "  ").bold(Tone::Plain, "g").add(Tone::Dim, " goes to ").add(Tone::Plain, name))
+        // Inside Rex the app goes there. From any other terminal Rex is told to show it, and the words say so.
+        let (does, after) = if board.reach { (" goes to ", "") } else { (" shows ", " in Rex") };
+        let name = cut(tile.name.as_str(), width.saturating_sub(4 + 1 + does.len() + after.len()));
+        Some(Line::default().add(Tone::Plain, "  ").bold(Tone::Plain, "g").add(Tone::Dim, does).add(Tone::Plain, name).add(Tone::Dim, after))
     }
 
     fn status(&self, width: usize) -> Line {
@@ -1604,6 +1650,8 @@ impl Grid {
         let none = board.tiles.as_ref().is_some_and(Vec::is_empty);
         if none {
             self.question = None;
+            // From when there were no tabs: should they stay gone, their numbers have rested since now.
+            self.emptied.get_or_insert_with(Instant::now);
         }
         self.reach = (board.reach, board.promise);
         if let Page::Open(id) = self.page {
@@ -1621,8 +1669,14 @@ impl Grid {
         let picture = Picture(if listed { self.list(board, width, height) } else { self.tiles(board, width, height) });
         // The question has been on screen from here on, so the same key again is an answer to it, once there was
         // time to read it. And the cursor has been seen where it is.
-        if let Some(question) = &mut self.question {
-            question.shown.get_or_insert_with(Instant::now);
+        if let Some(question) = &mut self.question
+            && question.shown.is_none()
+        {
+            question.shown = Some(Instant::now());
+            self.fresh = true;
+        }
+        if !none {
+            self.emptied = None;
         }
         // A screen without tabs showed no cursor.
         self.painted = if none { None } else { self.spot };
