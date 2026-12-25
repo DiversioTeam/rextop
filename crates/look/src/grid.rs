@@ -383,7 +383,7 @@ fn further(arrow: &str, counts: [usize; 5], astray: usize, width: usize) -> Stri
             let rest = total - counts[0];
             let more = if rest > 0 { format!(", {rest} more") } else { String::new() };
             let counted = format!("  {arrow} {} need you{more}", counts[0]);
-            for wrong in [format!(" · w {astray} on the wrong account"), format!(" · w {astray} wrong account"), format!(" · w {astray} wrong")] {
+            for wrong in [format!(" · w {astray} wrong account"), format!(" · w {astray} wrong")] {
                 if counted.width() + wrong.width() <= width {
                     return counted + &wrong;
                 }

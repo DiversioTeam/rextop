@@ -2868,8 +2868,50 @@ fn what_is_above_counts_every_tab_once_and_still_names_the_key() {
     let above = text.lines().nth(2).expect("the line under the machine");
     assert!(above.contains("↑ 3 need you, 4 more") && above.contains(" w 1 wrong"), "{text}");
     assert!(above.chars().count() <= 38, "{above}");
-    // With room for it, in full words.
-    let (_, wide) = tabs_at(&board, 60, 20, &[Key::Char('m'), Key::Down, Key::Down, Key::Char('m')]);
-    let wide = wide.text();
-    assert!(wide.lines().nth(2).is_some_and(|line| !line.contains("need you") || line.contains("on the wrong account") || !line.contains(" w ")), "{wide}");
+    // With a few columns more, in more words.
+    let (_, wider) = tabs_at(&board, 44, 20, &[Key::Char('m'), Key::Down, Key::Down, Key::Char('m')]);
+    let wider = wider.text();
+    assert!(wider.lines().nth(2).is_some_and(|line| line.contains("need you") && line.contains("more · w 1 wrong account")), "{wider}");
+}
+
+#[test]
+fn a_key_typed_while_an_answer_is_drawn_goes_nowhere() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    // No tab is on the wrong account. w says so, and the cursor is where it was. A g typed while that answer is
+    // still being drawn was typed before it could be read: nothing goes.
+    let all = board();
+    let fine = Board { tiles: all.tiles.as_ref().map(|tiles| tiles.iter().filter(|tile| !tile.wrong()).cloned().collect()), ..all };
+    let (send, news) = channel();
+    let (asks, asked) = channel::<(crate::Ask, crate::Name, Instant)>();
+    let newest: Newest<Board> = Newest::default();
+    newest.lock().expect("slot").replace(Box::new(fine));
+    send.send(News::Facts).expect("open");
+    let pressed = Arc::new(AtomicBool::new(false));
+    let (typist, flag) = (send.clone(), Arc::clone(&pressed));
+    let typing = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(400));
+        flag.store(true, Ordering::SeqCst);
+        typist.send(News::Key(Key::Char('w'), Instant::now())).expect("open");
+        thread::sleep(Duration::from_millis(1200));
+    });
+    // The keyboard is given up after its one key, so the screen's loop ends when the typing does.
+    let mut keyboard = Some(send);
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("terminal");
+    drive(&mut terminal, Theme::Dark, &news, &newest, &asks, |before| {
+        // The drawing that answers w has begun. The g arrives now.
+        if before
+            && pressed.load(Ordering::SeqCst)
+            && let Some(keyboard) = keyboard.take()
+        {
+            thread::sleep(Duration::from_millis(30));
+            keyboard.send(News::Key(Key::Char('g'), Instant::now())).expect("open");
+        }
+        Ok(())
+    })
+    .expect("drew");
+    typing.join().expect("typed");
+    let text: String = terminal.backend().buffer().content().iter().map(ratatui::buffer::Cell::symbol).collect();
+    assert!(keyboard.is_none(), "the key was sent during a drawing");
+    assert_eq!(asked.try_iter().count(), 0, "{text}");
+    assert!(text.contains("No wrong account found"), "{text}");
 }
