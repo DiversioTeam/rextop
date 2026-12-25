@@ -967,6 +967,34 @@ fn a_group_the_owner_closed_still_opens_for_the_cursor() {
     assert_eq!(view.press(Key::Char('g'), &now), Some(crate::Ask::ShowTab(id)));
 }
 
+/// Whether the cursor is somewhere on this picture of the tiles.
+fn cursor_shown(picture: &Picture) -> bool {
+    picture.grounds().chars().any(|c| c == 'c' || c.is_ascii_uppercase())
+}
+
+#[test]
+fn the_cursor_is_never_off_the_screen() {
+    for board in boards().into_iter().filter(|board| board.tiles.as_ref().is_some_and(|tiles| !tiles.is_empty())) {
+        every_grid(&board, |picture, width, height, step| {
+            // A tab's own page has no cursor.
+            assert!(picture.text().contains("esc back") || cursor_shown(picture), "{width}x{height} {step}\n{}", picture.text());
+        });
+    }
+    // On the smallest screen, the name of a group at the very bottom is opened.
+    let board = board();
+    let (mut view, _) = tabs_at(&board, 38, 20, &[]);
+    for _ in 0..40 {
+        let before = view.draw(&board, 38, 20);
+        assert!(cursor_shown(&before), "{}", before.text());
+        if view.press(Key::Char('g'), &board).is_none() {
+            view.press(Key::Enter, &board);
+            let opened = view.draw(&board, 38, 20);
+            assert!(cursor_shown(&opened), "after opening or closing a group\n{}", opened.text());
+        }
+        view.press(Key::Down, &board);
+    }
+}
+
 #[test]
 fn what_was_scrolled_away_is_still_said() {
     let board = board();

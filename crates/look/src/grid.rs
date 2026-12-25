@@ -403,11 +403,8 @@ impl Grid {
     fn sync(&mut self, plan: &Plan) -> Vec<Vec<Spot>> {
         let rows = plan.spots();
         let all: Vec<Spot> = rows.iter().flatten().copied().collect();
+        // A tab that was closed in Rex, or a group that is empty now, leaves the cursor at the top.
         let gone = self.spot.is_some_and(|spot| !all.contains(&spot));
-        // A group that closed takes the cursor to its name.
-        if let (true, Some(Spot::Tile(_))) = (gone, self.spot) {
-            self.spot = None;
-        }
         if self.spot.is_none() || gone {
             self.spot = all.first().copied();
         }
@@ -553,7 +550,12 @@ impl Grid {
         // The first row of a group comes with its name.
         let named = if here > 0 && matches!(plan.bands[here - 1], Band::Heading { .. }) { here - 1 } else { here };
         self.top = self.top.min(named);
-        while plan.lines(self.top, here) > room && self.top < here {
+        // The name of an open group is only drawn with its first row, so that row has to fit as well.
+        let needed = match (&plan.bands[here], plan.bands.get(here + 1)) {
+            (Band::Heading { .. }, Some(Band::Tiles { .. })) => here + 1,
+            _ => here,
+        };
+        while plan.lines(self.top, needed) > room && self.top < here {
             self.top += 1;
         }
         while self.top > 0 && plan.lines(self.top - 1, last) <= room {
