@@ -996,6 +996,35 @@ fn the_cursor_is_never_off_the_screen() {
 }
 
 #[test]
+fn a_closed_group_above_the_screen_is_still_counted() {
+    let mut board = board();
+    // A quiet agent on the wrong account, in a group that is closed for want of room.
+    let tiles = board.tiles.as_mut().expect("tiles");
+    let quiet = tiles.iter_mut().find(|tile| tile.name.as_str() == "Trip planning").expect("it");
+    quiet.workers[0].account = tiles_wrong_account();
+    // And enough tabs without an agent that they fill the screen alone.
+    let plain = tiles.iter().find(|tile| tile.name.as_str() == "Scratch").expect("it").clone();
+    tiles.extend((0..12).map(|n| crate::board::Tile { id: crate::facts::Id(900 + n), name: crate::Title::fit(&format!("Shell {n}")), ..plain.clone() }));
+    let board = Board::new(board.name.clone(), board.memory, board.tiles.clone());
+    let (mut view, _) = tabs_at(&board, 80, 20, &[]);
+    // Down to the last group, open it, and on to its last tab.
+    let mut text = String::new();
+    for _ in 0..40 {
+        if view.press(Key::Char('g'), &board).is_none()
+            && view.draw(&board, 80, 20).text().lines().any(|line| line.starts_with("▌ Other tabs") && line.contains('▸'))
+        {
+            view.press(Key::Enter, &board);
+        }
+        view.press(Key::Down, &board);
+        text = view.draw(&board, 80, 20).text();
+    }
+    assert!(!text.contains("Quiet  ") && text.contains("Shell 9"), "{text}");
+    // The working agent on the wrong account, and the quiet one in the closed group.
+    let above = text.lines().nth(2).expect("a line");
+    assert!(above.contains("↑ 2 on the wrong account") && above.contains("5 quiet"), "{text}");
+}
+
+#[test]
 fn what_was_scrolled_away_is_still_said() {
     let board = board();
     let top = tabs_at(&board, 38, 20, &[]).1.text();

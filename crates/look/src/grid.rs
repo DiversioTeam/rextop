@@ -571,14 +571,24 @@ impl Grid {
             named[*turn as usize] = Some((body.len(), Band::Heading { turn: *turn, count, open: fold(*turn).map(|_| true) }, false));
             body.push(Line::default());
         }
+        // How many tabs a band that isn't drawn holds, and how many of them are on the wrong account.
+        // A closed group counts with all of its tabs, an open one through its rows.
+        let unseen = |band: &Band, counts: &mut [usize; 5], astray: &mut usize| match band {
+            Band::Heading { turn, count, open: Some(false) } => {
+                counts[*turn as usize] += count;
+                *astray += board.of(*turn).filter(|tile| tile.wrong()).count();
+            }
+            Band::Heading { .. } => {}
+            Band::Tiles { turn, tiles } => {
+                counts[*turn as usize] += tiles.len();
+                *astray += tiles.iter().filter(|tile| tile.wrong()).count();
+            }
+        };
         let (mut hidden, mut full, mut astray) = ([0; 5], false, 0);
         // What was scrolled away upwards. Somebody waiting there must not be forgotten.
         let (mut above, mut astray_above) = ([0; 5], 0);
         for band in &plan.bands[..self.top] {
-            if let Band::Tiles { turn, tiles } = band {
-                above[*turn as usize] += tiles.len();
-                astray_above += tiles.iter().filter(|tile| tile.wrong()).count();
-            }
+            unseen(band, &mut above, &mut astray_above);
         }
         for (at, band) in plan.bands.iter().enumerate().skip(self.top) {
             let start = body.len() + if at == self.top { 0 } else { plan.above(at) };
@@ -589,17 +599,7 @@ impl Grid {
             };
             full |= start + with > room;
             if full {
-                match band {
-                    Band::Heading { turn, count, open: Some(false) } => {
-                        hidden[*turn as usize] += count;
-                        astray += board.of(*turn).filter(|tile| tile.wrong()).count();
-                    }
-                    Band::Heading { .. } => {}
-                    Band::Tiles { turn, tiles } => {
-                        hidden[*turn as usize] += tiles.len();
-                        astray += tiles.iter().filter(|tile| tile.wrong()).count();
-                    }
-                }
+                unseen(band, &mut hidden, &mut astray);
                 continue;
             }
             body.resize_with(start, Line::default);
