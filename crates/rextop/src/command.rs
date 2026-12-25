@@ -114,7 +114,9 @@ impl Rex<'_> {
             _ if options.is_empty() => &[],
             _ => &[&options],
         };
-        run("rex", &[server, &["--autostart=false", "--timeout", "5s"], self.words().as_slice(), options].concat())
+        // Moving the owner's app must not happen late: they may be typing somewhere else by then.
+        let (limit, deadline) = if matches!(self, Self::ShowIn(..)) { ("1s", PROMPT) } else { ("5s", DEADLINE) };
+        run("rex", &[server, &["--autostart=false", "--timeout", limit], self.words().as_slice(), options].concat(), deadline)
     }
 }
 
@@ -126,32 +128,65 @@ pub fn app_here() -> Option<String> {
     only_app(&Rex::ClientsOf(&block).ask()?)
 }
 
-/// The app the keys on screen promised to move. A key moves only this app, and only while it is still the only one.
-static PROMISED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
-/// Whether there is such an app, for the keys to say so.
-static REACH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// What the keys on screen promised.
+struct Promise {
+    /// The app a key moves, and only while it is still the only one.
+    app: Option<String>,
+    /// Counts up whenever another app is meant, or none. A key carries the number its screen was drawn with, so a
+    /// key from before the promise changed moves nothing.
+    number: u64,
+    /// A key found the promise broken. The next look promises nothing, so the keys are drawn again first.
+    broken: bool,
+}
 
-/// Whether the keys may say "go to tab".
+static PROMISED: std::sync::Mutex<Promise> = std::sync::Mutex::new(Promise { app: None, number: 0, broken: false });
+
+fn promises() -> std::sync::MutexGuard<'static, Promise> {
+    PROMISED.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+impl Promise {
+    fn turn_to(&mut self, app: Option<String>) {
+        if self.app != app {
+            (self.app, self.number) = (app, self.number + 1);
+        }
+    }
+
+    /// The number of the promise, when there is one, for the keys to say "go to tab".
+    fn reach(&self) -> Option<u64> {
+        self.app.as_ref().map(|_| self.number)
+    }
+
+    /// What a look at the apps that show this tab makes of the promise. `None` for `apps` when Rex didn't answer.
+    fn look(&mut self, apps: Option<&[String]>) {
+        let kept = keep(self.app.clone(), apps).filter(|_| !self.broken);
+        self.broken = false;
+        self.turn_to(kept);
+    }
+
+    fn forget(&mut self) {
+        self.turn_to(None);
+        self.broken = true;
+    }
+}
+
+/// The number of the promise the keys may make now: "go to tab". `None` when no app can be promised.
 #[must_use]
-pub fn reach() -> bool {
-    REACH.load(std::sync::atomic::Ordering::Relaxed)
+pub fn reach() -> Option<u64> {
+    promises().reach()
 }
 
-/// A key found the promise broken. The keys stop making it at once, without asking Rex again: the next look
-/// every few seconds finds out who is here now.
+/// A key found the promise broken. The keys stop making it at once, without asking Rex again, and the next look
+/// promises nothing either: the keys are drawn again before any app is promised.
 pub fn forget() {
-    *PROMISED.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-    REACH.store(false, std::sync::atomic::Ordering::Relaxed);
+    promises().forget();
 }
 
-/// Looks which app is here, remembers it for the keys and says whether there is one.
-pub fn promise() -> bool {
+/// Looks which app is here and remembers it for the keys.
+pub fn promise() {
     let block = std::env::var("REX_BLOCK").ok().filter(|block| !block.is_empty());
     let apps = block.and_then(|block| Rex::ClientsOf(&block).ask()).map(|clients| apps(&clients));
-    let mut promised = PROMISED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    *promised = keep(promised.take(), apps.as_deref());
-    REACH.store(promised.is_some(), std::sync::atomic::Ordering::Relaxed);
-    promised.is_some()
+    promises().look(apps.as_deref());
 }
 
 /// The app the keys may promise after a look at the apps that show this tab. `None` for `apps` when Rex didn't
@@ -170,10 +205,14 @@ fn keep(promised: Option<String>, apps: Option<&[String]>) -> Option<String> {
     }
 }
 
-/// The app that was promised, when it is still the one app here.
+/// The app that was promised under this number, when it is still the one app here. `None` when the promise has
+/// changed since the screen with that number was drawn.
 #[must_use]
-pub fn promised() -> Option<Result<String, ()>> {
-    let promised = PROMISED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()?;
+pub fn promised(number: u64) -> Option<Result<String, ()>> {
+    let promised = {
+        let promise = promises();
+        promise.app.clone().filter(|_| promise.number == number)?
+    };
     Some(if app_here().as_ref() == Some(&promised) { Ok(promised) } else { Err(()) })
 }
 
@@ -258,7 +297,7 @@ fn clear(path: &Path) -> std::io::Result<()> {
 /// How macOS uses its memory, in its own words.
 #[must_use]
 pub fn mac_memory() -> Option<String> {
-    String::from_utf8(run("/usr/bin/vm_stat", &[])?).ok()
+    String::from_utf8(run("/usr/bin/vm_stat", &[], DEADLINE)?).ok()
 }
 
 fn command(program: &str, words: &[&str]) -> Command {
@@ -272,8 +311,10 @@ fn command(program: &str, words: &[&str]) -> Command {
 
 /// Rex has its own time limit. This one is for a `rex` that is stuck itself.
 const DEADLINE: Duration = Duration::from_secs(8);
+/// The same for moving the owner's app, which Rex is given one second for.
+const PROMPT: Duration = Duration::from_millis(1500);
 
-fn run(program: &str, words: &[&str]) -> Option<Vec<u8>> {
+fn run(program: &str, words: &[&str], deadline: Duration) -> Option<Vec<u8>> {
     let mut child = Listener { child: command(program, words).stdout(Stdio::piped()).spawn().ok()?, ask_first: false };
     let mut output = child.child.stdout.take()?;
     let (send, receive) = mpsc::channel();
@@ -284,7 +325,7 @@ fn run(program: &str, words: &[&str]) -> Option<Vec<u8>> {
         }
     });
     // Without an answer in time, dropping the child ends it.
-    let answer = receive.recv_timeout(DEADLINE).ok()?;
+    let answer = receive.recv_timeout(deadline).ok()?;
     child.child.wait().ok()?.success().then_some(answer)
 }
 
@@ -355,10 +396,29 @@ mod tests {
     }
 
     #[test]
-    fn a_broken_promise_is_dropped_at_once() {
-        super::forget();
-        assert!(!super::reach());
-        assert_eq!(super::promised(), None);
+    fn a_broken_promise_is_dropped_at_once_and_not_given_to_the_next_app() {
+        let (one, two) = ("client:1".to_owned(), "client:2".to_owned());
+        let mut promise = super::Promise { app: None, number: 0, broken: false };
+        promise.look(Some(std::slice::from_ref(&one)));
+        let first = promise.reach().expect("an app is promised");
+        // The same app at the next look: the same promise, so keys on screen stay good.
+        promise.look(Some(std::slice::from_ref(&one)));
+        assert_eq!(promise.reach(), Some(first));
+        // A key finds another app here. Nothing is promised from that moment on.
+        promise.forget();
+        assert_eq!(promise.reach(), None);
+        // The next look sees the other app. It is not promised yet: the screen still says what it said before.
+        promise.look(Some(std::slice::from_ref(&two)));
+        assert_eq!(promise.reach(), None, "a second key from the old screen must not move the new app");
+        // One look later it is, under a number no key on an old screen carries.
+        promise.look(Some(std::slice::from_ref(&two)));
+        let second = promise.reach().expect("the other app is promised now");
+        assert_ne!(first, second);
+        // Back to the first app: a new number again, never one that was used before.
+        promise.look(Some(std::slice::from_ref(&one)));
+        assert_eq!(promise.reach(), None);
+        promise.look(Some(std::slice::from_ref(&one)));
+        assert!(promise.reach().is_some_and(|third| third != first && third != second));
     }
     use serde_json::json;
 

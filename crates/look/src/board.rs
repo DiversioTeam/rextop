@@ -133,6 +133,9 @@ pub struct Board {
     /// Whether the Rex app the owner is looking at can go to a tab. Otherwise Rex can only be told to show it.
     #[serde(default)]
     pub(crate) reach: bool,
+    /// Which promise that is. It counts up whenever another app is meant, or none.
+    #[serde(skip)]
+    pub(crate) promise: u64,
 }
 
 impl Board {
@@ -140,7 +143,7 @@ impl Board {
     /// finished earlier. The app has no say in the order.
     #[must_use]
     pub fn new(name: Name, memory: Memory, tiles: Option<Vec<Tile>>) -> Self {
-        let mut board = Self { name, memory, tiles, reach: false };
+        let mut board = Self { name, memory, tiles, reach: false, promise: 0 };
         board.sort();
         board
     }
@@ -185,6 +188,16 @@ impl Board {
     #[must_use]
     pub const fn reach(mut self, yes: bool) -> Self {
         self.reach = yes;
+        self
+    }
+
+    /// The same, with the number of the promise. `None` when no app can be promised.
+    #[must_use]
+    pub const fn promise(mut self, promise: Option<u64>) -> Self {
+        (self.reach, self.promise) = match promise {
+            Some(number) => (true, number),
+            None => (false, 0),
+        };
         self
     }
 
@@ -233,17 +246,16 @@ impl Board {
         let was = |tile: &Tile| last.tiles.iter().flatten().filter(|old| old.lead().is_none()).position(|old| old.id == tile.id).unwrap_or(usize::MAX);
         // New ones come after those that were there, biggest first as they were sorted.
         rest.sort_by_cached_key(was);
-        loop {
-            let mut moved = false;
-            for at in 1..rest.len() {
-                if rest[at].mb * 5 > rest[at - 1].mb * 6 {
-                    rest.swap(at - 1, at);
-                    moved = true;
-                }
-            }
-            if !moved {
-                break;
-            }
+        // Is any tab clearly bigger than one that stands before it? Then the order by size is the true one. A
+        // neighbour is not enough to ask: five tabs that each grew a little more than the one before would never move.
+        let mut smallest = u64::MAX;
+        let mut clear = false;
+        for tile in rest.iter() {
+            clear |= smallest != u64::MAX && tile.mb.saturating_mul(5) > smallest.saturating_mul(6);
+            smallest = smallest.min(tile.mb);
+        }
+        if clear {
+            rest.sort_by_key(|tile| std::cmp::Reverse(tile.mb));
         }
     }
 }

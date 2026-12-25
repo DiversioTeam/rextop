@@ -29,6 +29,8 @@ const NUMBERED: usize = 9;
 const QUIET: Duration = Duration::from_secs(30);
 /// How long a question must have been on screen before the same key answers it.
 const READ: Duration = Duration::from_millis(800);
+/// How far apart two presses of a key are at least when a person means two. A key held down repeats faster.
+const APART: Duration = Duration::from_millis(250);
 /// How long a line of feedback stays before what it covers comes back.
 const NOTE: Duration = Duration::from_secs(6);
 /// Below this size the screen is cut off, so a key would act on something nobody can read.
@@ -443,8 +445,8 @@ pub struct Grid {
     /// only to a tab that was seen under the cursor.
     painted: Option<Spot>,
     /// What the keys said when the screen was last drawn: "go to tab", or "show in Rex". A key does what was read,
-    /// also when newer facts arrive together with it.
-    reach: bool,
+    /// also when newer facts arrive together with it. With the number of the promise that "go to tab" made.
+    reach: (bool, u64),
     /// The terminal is smaller than the smallest screen, so part of it is cut off.
     cramped: bool,
 }
@@ -459,6 +461,8 @@ struct Question {
     /// Since when the words have been on screen. A press before that, or sooner than anybody can read them, is no
     /// answer: it may be the same press twice, or a key held down.
     shown: Option<Instant>,
+    /// When its key was last pressed. A key held down repeats faster than anybody presses twice.
+    pressed: Instant,
 }
 
 impl Default for Grid {
@@ -476,7 +480,7 @@ impl Default for Grid {
             fell: false,
             question: None,
             painted: None,
-            reach: false,
+            reach: (false, 0),
             cramped: false,
         }
     }
@@ -598,7 +602,14 @@ impl Grid {
         let earlier = |at: &mut Instant| *at = at.checked_sub(by).unwrap_or(*at);
         self.note.iter_mut().for_each(|(_, at)| earlier(at));
         self.question.iter_mut().filter_map(|question| question.shown.as_mut()).for_each(earlier);
+        self.question.iter_mut().for_each(|question| earlier(&mut question.pressed));
         self.freed.iter_mut().flatten().for_each(earlier);
+    }
+
+    /// What a key would do on the screen as it was last drawn: which tab each number and g stand for, whether a
+    /// page is open, and what the keys promised.
+    pub(crate) fn meaning(&self) -> String {
+        format!("{:?}", (self.painted, self.slots, self.page, self.reach, self.cramped))
     }
 
     /// Shows one line of feedback for a while, or until the next key.
@@ -607,8 +618,10 @@ impl Grid {
     }
 
     /// Asks a key back which tab it means. The words stay until a key answers them, whatever else is said meanwhile.
-    fn ask(&mut self, key: Key, tile: &Tile, text: Fact) {
-        self.question = Some(Question { key, id: tile.id, text, shown: None });
+    /// Asked again by the same key about the same tab, the words have been on screen since the first time.
+    fn ask(&mut self, key: Key, tile: &Tile, text: Fact, before: Option<&Question>) {
+        let shown = before.filter(|question| question.key == key && question.id == tile.id).and_then(|question| question.shown);
+        self.question = Some(Question { key, id: tile.id, text, shown, pressed: Instant::now() });
     }
 
     /// The feedback to show now. A question comes before anything Rex has to say: it is what must be read.
@@ -631,7 +644,7 @@ impl Grid {
         // They named this tab themselves, so the next g is about it too.
         self.painted = self.spot;
         self.say(crate::words!(Fact, "Going to {}", self.named(tile, 9)));
-        Some(if self.reach { Ask::GoIn(tile.id) } else { Ask::ShowTab(tile.id) })
+        Some(if self.reach.0 { Ask::GoIn(tile.id, self.reach.1) } else { Ask::ShowTab(tile.id) })
     }
 
     /// Gives the tabs in sight a number, if one is free. A tab keeps its number until it closes. The number of a tab
@@ -694,9 +707,9 @@ impl Grid {
         self.note = None;
         // A question is answered by the same key, about the same tab, after it was on screen. Anything else takes it back.
         let asked = self.question.take();
-        let answers = |key: Key, tile: &Tile| {
-            asked.as_ref().is_some_and(|question| question.shown.is_some_and(|since| since.elapsed() >= READ) && question.key == key && question.id == tile.id)
-        };
+        let owed = |key: Key, tile: &Tile| asked.as_ref().is_some_and(|question| question.key == key && question.id == tile.id);
+        let read = |question: &Question| question.shown.is_some_and(|since| since.elapsed() >= READ) && question.pressed.elapsed() >= APART;
+        let answers = |key: Key, tile: &Tile| owed(key, tile) && asked.as_ref().is_some_and(read);
         if key == Key::Char('q') {
             return Some(Ask::Quit);
         }
@@ -755,7 +768,9 @@ impl Grid {
             Key::Enter => self.fell,
             _ => false,
         };
-        if let (true, Some(tile)) = (unsure, self.picked(board)) {
+        // A question that was asked is owed its answer, also when what made the key ask has passed meanwhile.
+        let asks = |tile: &&Tile| unsure || (matches!(key, Key::Char('g') | Key::Enter) && owed(key, tile));
+        if let Some(tile) = self.picked(board).filter(asks) {
             if !answers(key, tile) {
                 let press = if key == Key::Enter { "enter" } else { "g" };
                 // On a narrow screen what to press comes before why.
@@ -766,7 +781,7 @@ impl Grid {
                 } else {
                     crate::words!(Fact, "Now on {}. Press {} again", cut(tile.name.as_str(), room(21 + press.len())), press)
                 };
-                self.ask(key, tile, text);
+                self.ask(key, tile, text, asked.as_ref());
                 return None;
             }
             self.fell = false;
@@ -820,11 +835,11 @@ impl Grid {
                 match self.slots[at].and_then(|id| board.tile(id)) {
                     None => self.say(crate::words!(Fact, "No {} here. Arrows pick, g goes", number)),
                     // The number meant another tab a moment ago. The first press only shows which tab has it now.
-                    Some(tile) if self.freed[at].is_some_and(|since| since.elapsed() < QUIET) && !answers(key, tile) => {
+                    Some(tile) if (self.freed[at].is_some_and(|since| since.elapsed() < QUIET) || owed(key, tile)) && !answers(key, tile) => {
                         self.back(tile.id, tile.turn());
                         self.fell = false;
                         let text = crate::words!(Fact, "{} is now {}. Press {} again", number, self.named(tile, 24), number);
-                        self.ask(key, tile, text);
+                        self.ask(key, tile, text, asked.as_ref());
                     }
                     Some(tile) => {
                         self.freed[at] = None;
@@ -1124,7 +1139,14 @@ impl Grid {
             self.note = None;
         }
         let (width, height) = (width.max(SMALLEST.0), height.max(SMALLEST.1));
-        (self.size, self.reach) = ((width, height), board.reach);
+        self.size = (width, height);
+        // A screen without tabs names no key for a tab and shows no cursor. What the last tiles said still holds
+        // for a key that comes with the next ones, and no tab counts as seen under the cursor.
+        if board.tiles.is_none() {
+            self.painted = None;
+            return Picture(self.tiles(board, width, height));
+        }
+        self.reach = (board.reach, board.promise);
         if let Page::Open(id) = self.page {
             // An open page never turns into the page of another tab.
             match board.tile(id) {
@@ -1133,8 +1155,6 @@ impl Grid {
                     self.painted = Some(Spot::Tile(id));
                     return Picture(self.open(board, one, width, height));
                 }
-                // Rex gave no answer. The page is kept for when it does.
-                None if board.tiles.is_none() => return Picture(self.tiles(board, width, height)),
                 None => self.left(),
             }
         }

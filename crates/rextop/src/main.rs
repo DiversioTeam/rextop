@@ -227,7 +227,7 @@ fn watch() -> Result<(), Failure> {
     let board = move || {
         loop {
             if let Some(board) = shown.board() {
-                return board.reach(rextop::command::reach());
+                return board.promise(rextop::command::reach());
             }
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -269,7 +269,7 @@ fn run(words: &[String]) -> Result<(), Failure> {
             let answer = move |ask: Ask, _: Name| {
                 let board = sample::board_after(began.elapsed().as_secs());
                 let note = match ask {
-                    Ask::ShowTab(id) | Ask::GoIn(id) => match board.name_of(id) {
+                    Ask::ShowTab(id) | Ask::GoIn(id, _) => match board.name_of(id) {
                         // The name first: it is what must be left when a narrow screen cuts the line.
                         Some(name) => words!(Fact, "Rex would go to {}", name),
                         None => words!(Fact, "That tab is gone"),

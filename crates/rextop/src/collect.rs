@@ -78,8 +78,8 @@ enum Missed {
 }
 
 /// How long Rex may take to say which app is here. After that the owner may have gone on by hand, and a tab
-/// that opens under their fingers takes what they type. A key waits half a second for Rex at most before this, so
-/// nothing moves more than a second after its key.
+/// that opens under their fingers takes what they type. A key waits half a second at most before this, so Rex is
+/// asked to move the app within a second of its key or not at all, and has one second to do it.
 const PATIENCE: Duration = Duration::from_millis(500);
 
 /// Takes the owner to a tab, the way the key on screen said it would. "Go to tab" moves the app the keys promised,
@@ -87,7 +87,7 @@ const PATIENCE: Duration = Duration::from_millis(500);
 /// front for everybody in that session is not what the key said. "Show in Rex" puts the tab in front in its session.
 fn go(keys: Keys, session: &str, window: &str) -> Result<Went, Missed> {
     let asked = Instant::now();
-    let promised = if keys == Keys::GoIn { crate::command::promised() } else { None };
+    let promised = if let Keys::GoIn(number) = keys { crate::command::promised(number) } else { None };
     let inside = std::env::var("REX_BLOCK").is_ok_and(|block| !block.is_empty());
     let ran = |done: Option<Vec<u8>>, went| done.map(|_| went).ok_or(Missed::Failed);
     match route(keys, promised, inside, asked.elapsed()) {
@@ -107,8 +107,8 @@ fn go(keys: Keys, session: &str, window: &str) -> Result<Went, Missed> {
 /// What the key on screen said it does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Keys {
-    /// "Go to tab": the app the owner looks at goes there.
-    GoIn,
+    /// "Go to tab": the app the owner looks at goes there. With the number of the promise its screen made.
+    GoIn(u64),
     /// "Show in Rex": the tab comes to the front in its session.
     Show,
 }
@@ -117,7 +117,7 @@ impl Keys {
     /// Only "go to tab" ever moves an app.
     const fn of(ask: &Ask) -> Self {
         match ask {
-            Ask::GoIn(_) => Self::GoIn,
+            Ask::GoIn(_, number) => Self::GoIn(*number),
             _ => Self::Show,
         }
     }
@@ -138,9 +138,9 @@ enum Route {
 fn route(keys: Keys, promised: Option<Result<String, ()>>, inside: bool, took: Duration) -> Route {
     match (keys, promised) {
         (Keys::Show, _) => Route::Front(if inside { Went::Unsure } else { Went::InFront }),
-        (Keys::GoIn, Some(Ok(_))) if took > PATIENCE => Route::Nothing(Missed::Slow),
-        (Keys::GoIn, Some(Ok(app))) => Route::App(app),
-        (Keys::GoIn, _) => Route::Nothing(Missed::NoApp),
+        (Keys::GoIn(_), Some(Ok(_))) if took > PATIENCE => Route::Nothing(Missed::Slow),
+        (Keys::GoIn(_), Some(Ok(app))) => Route::App(app),
+        (Keys::GoIn(_), _) => Route::Nothing(Missed::NoApp),
     }
 }
 
@@ -447,7 +447,7 @@ impl Latest {
                 None => (say(words!(Fact, "Rex could not open a new tab on {}", here)), None),
             },
             // From the tiles, on this machine.
-            Ask::ShowTab(id) | Ask::GoIn(id) => match self.show_tile(Keys::of(ask), *id) {
+            Ask::ShowTab(id) | Ask::GoIn(id, _) => match self.show_tile(Keys::of(ask), *id) {
                 // The owner is in that tab now, and reads this on the way back.
                 // With its name: they may have pressed the number of another tab than they meant.
                 Ok((place, Went::There, name)) => (say(words!(Fact, "You went to {}", name.as_str())), Some(place)),
@@ -481,18 +481,18 @@ mod tests {
     fn a_key_moves_the_promised_app_or_nothing() {
         let quick = Duration::from_millis(40);
         // The keys said "go to tab", and the one app is still here: that app goes, and no other.
-        assert_eq!(route(Keys::GoIn, Some(Ok("client:7".into())), true, quick), Route::App("client:7".into()));
+        assert_eq!(route(Keys::GoIn(1), Some(Ok("client:7".into())), true, quick), Route::App("client:7".into()));
         // The app that was promised is gone, or a second one joined. Putting the tab in front for everybody in
         // that session is not what the key said, so nothing happens.
-        assert_eq!(route(Keys::GoIn, Some(Err(())), true, quick), Route::Nothing(Missed::NoApp));
+        assert_eq!(route(Keys::GoIn(1), Some(Err(())), true, quick), Route::Nothing(Missed::NoApp));
         // The promise was taken back after the keys were drawn. They still said "go to tab", so nothing else moves.
-        assert_eq!(route(Keys::GoIn, None, true, quick), Route::Nothing(Missed::NoApp));
-        assert_eq!(route(Keys::GoIn, None, false, quick), Route::Nothing(Missed::NoApp));
+        assert_eq!(route(Keys::GoIn(1), None, true, quick), Route::Nothing(Missed::NoApp));
+        assert_eq!(route(Keys::GoIn(1), None, false, quick), Route::Nothing(Missed::NoApp));
         // Rex took too long to say which app is here. The owner may type somewhere else by now.
-        assert_eq!(route(Keys::GoIn, Some(Ok("client:7".into())), true, Duration::from_secs(4)), Route::Nothing(Missed::Slow));
-        assert_eq!(route(Keys::GoIn, Some(Ok("client:7".into())), true, Duration::from_millis(700)), Route::Nothing(Missed::Slow));
+        assert_eq!(route(Keys::GoIn(1), Some(Ok("client:7".into())), true, Duration::from_secs(4)), Route::Nothing(Missed::Slow));
+        assert_eq!(route(Keys::GoIn(1), Some(Ok("client:7".into())), true, Duration::from_millis(700)), Route::Nothing(Missed::Slow));
         // Only the ask that the keys "go to tab" send may move an app.
-        assert_eq!(Keys::of(&Ask::GoIn(look::Id(3))), Keys::GoIn);
+        assert_eq!(Keys::of(&Ask::GoIn(look::Id(3), 7)), Keys::GoIn(7));
         for other in [Ask::ShowTab(look::Id(3)), Ask::GoToTab(look::Id(3)), Ask::NextMachine] {
             assert_eq!(Keys::of(&other), Keys::Show);
         }
@@ -506,7 +506,7 @@ mod tests {
     fn no_other_machine_can_ask_to_move_an_app() {
         // "Go to tab" is for the machine the key was pressed on. What arrives from elsewhere can't even be read as it.
         assert!(serde_json::from_value::<Ask>(serde_json::json!({"ShowTab": 3})).is_ok());
-        assert!(serde_json::from_value::<Ask>(serde_json::json!({"GoIn": 3})).is_err());
+        assert!(serde_json::from_value::<Ask>(serde_json::json!({"GoIn": [3, 1]})).is_err());
     }
     use crate::reading::Agent;
 

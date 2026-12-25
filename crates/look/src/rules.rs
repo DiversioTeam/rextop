@@ -264,6 +264,31 @@ fn tabs_without_an_agent_do_not_trade_places_over_a_few_megabytes() {
     let mut settled = shells(590, 495);
     <Board as crate::run::Shown>::exact(&mut settled, &last);
     assert_eq!(sizes(&settled), [590, 495]);
+    // Nor does the biggest stay last because no tab beats its neighbour clearly.
+    let chain = |sizes: [u64; 5]| {
+        let mut tiles = board().tiles.expect("tiles");
+        tiles.retain(|tile| tile.lead().is_none());
+        tiles.truncate(4);
+        tiles.push(crate::Tile { id: Id(990), ..tiles[0].clone() });
+        for (tile, mb) in tiles.iter_mut().zip(sizes) {
+            tile.mb = mb;
+        }
+        Board::new(crate::words!(Name, "atlas"), board().memory, Some(tiles))
+    };
+    let even = chain([500, 500, 500, 500, 500]);
+    let order = |board: &Board| board.tiles.iter().flatten().map(|tile| tile.id).collect::<Vec<_>>();
+    let mut grown = Board {
+        tiles: even.tiles.clone().map(|mut tiles| {
+            for (tile, mb) in tiles.iter_mut().zip([500, 600, 720, 864, 1036]) {
+                tile.mb = mb;
+            }
+            tiles
+        }),
+        ..even.clone()
+    };
+    <Board as crate::run::Shown>::exact(&mut grown, &even);
+    assert_eq!(sizes(&grown).first(), Some(&1036), "{:?} was {:?}", order(&grown), order(&even));
+    let _ = chain;
     // And a tab that is clearly the bigger one now comes first, though neither size moved by more than a fifth.
     let mut crossed = shells(405, 590);
     <Board as crate::run::Shown>::exact(&mut crossed, &last);
@@ -570,7 +595,7 @@ fn no_key_reaches_the_machine_that_was_left() {
         give("atlas");
         send.send(News::Facts).expect("open");
         let typing = thread::spawn(move || {
-            let press = |keys: &[Key]| keys.iter().for_each(|key| send.send(News::Key(*key)).expect("open"));
+            let press = |keys: &[Key]| keys.iter().for_each(|key| send.send(News::Key(*key, Instant::now())).expect("open"));
             thread::sleep(Duration::from_millis(50));
             press(&switch);
             press(&[Key::Char('c'), Key::Char('1')]);
@@ -612,7 +637,7 @@ fn fast_even_when_collecting_is_slow() {
     let typing = thread::spawn(move || {
         for _ in 0..200 {
             thread::sleep(Duration::from_millis(5));
-            keys.send(News::Key(Key::Down)).expect("open");
+            keys.send(News::Key(Key::Down, Instant::now())).expect("open");
         }
         // The same facts again must not cause a draw.
         for _ in 0..50 {
@@ -1163,7 +1188,7 @@ fn changed(from: &Board, name: &str, doing: Option<crate::board::Doing>) -> Boar
 /// The tab a key goes to, by name.
 fn goes_to(view: &mut Grid, key: Key, board: &Board) -> Option<String> {
     match view.press(key, board) {
-        Some(crate::Ask::ShowTab(id) | crate::Ask::GoIn(id)) => board.name_of(id).map(str::to_owned),
+        Some(crate::Ask::ShowTab(id) | crate::Ask::GoIn(id, _)) => board.name_of(id).map(str::to_owned),
         _ => None,
     }
 }
@@ -1225,6 +1250,10 @@ fn g_goes_only_to_a_tab_that_was_drawn_under_the_cursor() {
     assert_eq!(view.press(Key::Char('g'), &board), None);
     let told = view.draw(&board, 80, 24).text();
     assert!(told.contains("Now on Billing webhooks. Press g again"), "{told}");
+    // The question is owed an answer that could have been read, whatever made g ask.
+    assert_eq!(view.press(Key::Char('g'), &board), None, "g again at once is the same press, or a key held down");
+    view.draw(&board, 80, 24);
+    view.later(Duration::from_secs(1));
     assert_eq!(goes_to(&mut view, Key::Char('g'), &board).as_deref(), Some("Billing webhooks"));
     // Once the cursor was drawn there, g goes at once.
     let (mut view, _) = tabs_at(&board, 80, 24, &[Key::Right]);
@@ -1271,13 +1300,17 @@ fn inside_rex_the_key_asks_for_the_app_that_was_promised() {
     let (mut view, _) = tabs_at(&outside, 80, 24, &[]);
     assert!(matches!(view.press(Key::Char('2'), &outside), Some(crate::Ask::ShowTab(_))));
     let (mut view, _) = tabs_at(&inside, 80, 24, &[]);
-    assert!(matches!(view.press(Key::Char('2'), &inside), Some(crate::Ask::GoIn(_))));
+    assert!(matches!(view.press(Key::Char('2'), &inside), Some(crate::Ask::GoIn(..))));
     let (mut view, _) = tabs_at(&inside, 80, 24, &[Key::Enter]);
-    assert!(matches!(view.press(Key::Char('g'), &inside), Some(crate::Ask::GoIn(_))));
+    assert!(matches!(view.press(Key::Char('g'), &inside), Some(crate::Ask::GoIn(..))));
+    // The ask carries which promise the screen made, so Rex can refuse a key from before the promise changed.
+    let third = board().promise(Some(3));
+    let (mut view, _) = tabs_at(&third, 80, 24, &[]);
+    assert!(matches!(view.press(Key::Char('2'), &board().promise(Some(4))), Some(crate::Ask::GoIn(_, 3))));
     // News that a second app joined arrives together with the key. The key asks for what the screen said when it
     // was pressed, and the newer facts decide nothing: Rex then moves nothing.
     let (mut view, _) = tabs_at(&inside, 80, 24, &[]);
-    assert!(matches!(view.press(Key::Char('2'), &outside), Some(crate::Ask::GoIn(_))));
+    assert!(matches!(view.press(Key::Char('2'), &outside), Some(crate::Ask::GoIn(..))));
     let (mut view, _) = tabs_at(&outside, 80, 24, &[]);
     assert!(matches!(view.press(Key::Char('2'), &inside), Some(crate::Ask::ShowTab(_))));
 }
@@ -1290,6 +1323,32 @@ fn a_question_is_not_answered_by_a_key_that_repeats() {
     // The key is held down, or tapped twice. Nobody has read the question yet.
     assert_eq!(view.press(key, &now), None);
     assert!(view.draw(&now, 100, 34).text().contains("is now Release notes"));
+    view.later(Duration::from_secs(1));
+    assert_eq!(goes_to(&mut view, key, &now).as_deref(), Some("Release notes"));
+    // A key held down for seconds never answers: every repeat comes too soon after the one before.
+    let (mut view, now, key) = borrowed();
+    for _ in 0..40 {
+        assert_eq!(view.press(key, &now), None);
+        view.draw(&now, 100, 34);
+        view.later(Duration::from_millis(100));
+    }
+    // Pressing again a little too early doesn't start the wait afresh: the words were on screen all along.
+    let (mut view, now, key) = borrowed();
+    assert_eq!(view.press(key, &now), None);
+    view.draw(&now, 100, 34);
+    view.later(Duration::from_millis(500));
+    assert_eq!(view.press(key, &now), None);
+    view.draw(&now, 100, 34);
+    view.later(Duration::from_millis(500));
+    assert_eq!(goes_to(&mut view, key, &now).as_deref(), Some("Release notes"));
+    // The half minute runs out between the question and the answer. The question is still owed its answer.
+    let (mut view, now, key) = borrowed();
+    view.later(Duration::from_millis(29_900));
+    assert_eq!(view.press(key, &now), None);
+    view.draw(&now, 100, 34);
+    view.later(Duration::from_millis(300));
+    assert_eq!(view.press(key, &now), None, "0.3 seconds after the question, with the half minute over");
+    view.draw(&now, 100, 34);
     view.later(Duration::from_secs(1));
     assert_eq!(goes_to(&mut view, key, &now).as_deref(), Some("Release notes"));
 }
@@ -1330,6 +1389,16 @@ fn nothing_closed_when_rex_only_gave_no_answer() {
     view.draw(&silent, 80, 24);
     view.draw(&board, 80, 24);
     assert_eq!(goes_to(&mut view, Key::Char('g'), &board).as_deref(), Some("Billing webhooks"));
+    // A screen without tabs shows no cursor. An arrow from before it doesn't make g safe when the tabs are back.
+    let (mut view, _) = tabs_at(&board, 80, 24, &[]);
+    view.press(Key::Right, &board);
+    view.draw(&silent, 80, 24);
+    assert_eq!(view.press(Key::Char('g'), &board), None);
+    // Nor does that screen change what the keys said: it names no key for a tab.
+    let inside = board.clone().reach(true);
+    let (mut view, _) = tabs_at(&inside, 80, 24, &[]);
+    view.draw(&silent, 80, 24);
+    assert!(matches!(view.press(Key::Char('2'), &inside), Some(crate::Ask::GoIn(..))));
     // On a tab's page: the page is there again, and nothing says the tab is gone.
     let (mut view, _) = tabs_at(&board, 80, 24, &[Key::Right, Key::Enter]);
     assert!(!view.draw(&silent, 80, 24).text().contains("That tab is gone"));
@@ -1900,7 +1969,7 @@ fn fast_with_hundreds_of_tabs() {
     let typing = thread::spawn(move || {
         for n in 0..200_u64 {
             thread::sleep(Duration::from_millis(5));
-            send.send(News::Key(if n % 3 == 0 { Key::Right } else { Key::Down })).expect("open");
+            send.send(News::Key(if n % 3 == 0 { Key::Right } else { Key::Down }, Instant::now())).expect("open");
             // Something an agent said in between.
             let mut said = big.clone();
             said.tiles.as_mut().expect("tiles")[0].mb += n;
@@ -1970,7 +2039,7 @@ fn feedback_leaves_the_screen_with_nothing_else_happening() {
     send.send(News::Facts).expect("open");
     let typing = thread::spawn(move || {
         thread::sleep(Duration::from_millis(300));
-        send.send(News::Key(Key::Char('9'))).expect("open");
+        send.send(News::Key(Key::Char('9'), Instant::now())).expect("open");
         // Nothing more happens. The line must be gone by itself after its six seconds.
         thread::sleep(Duration::from_millis(7200));
     });
@@ -1982,4 +2051,42 @@ fn feedback_leaves_the_screen_with_nothing_else_happening() {
     assert!(!text.contains("No 9 here"), "the note is still there after seven seconds");
     assert!(text.contains("quiet"), "what it covered is back");
     assert!((3..=5).contains(&draws), "drew {draws} times: once for the note, and once when it left");
+}
+
+#[test]
+fn a_key_acts_only_on_a_screen_that_was_there_when_it_was_typed() {
+    // What is asked of Rex after these things arrive while the tiles are on screen.
+    let asked_after = |arrive: Vec<News>| {
+        let (send, news) = channel();
+        let (asks, asked) = channel();
+        let newest: Newest<Board> = Newest::default();
+        newest.lock().expect("slot").replace(Box::new(board()));
+        send.send(News::Facts).expect("open");
+        let typing = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(300));
+            arrive.into_iter().for_each(|news| send.send(news).expect("open"));
+            thread::sleep(Duration::from_millis(300));
+        });
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("terminal");
+        drive(&mut terminal, Theme::Dark, &news, &newest, &asks, |_| Ok(())).expect("drew");
+        typing.join().expect("typed");
+        let text: String = terminal.backend().buffer().content().iter().map(ratatui::buffer::Cell::symbol).collect();
+        (asked.try_iter().count(), text)
+    };
+    // The plain case goes.
+    let (asked, text) = asked_after(vec![News::Key(Key::Char('2'), Instant::now() + Duration::from_millis(300))]);
+    assert_eq!(asked, 1, "{text}");
+    // The terminal changed its size and a key came with it. That key was typed at a screen nobody could read.
+    let (asked, text) = asked_after(vec![News::Resized, News::Key(Key::Char('2'), Instant::now())]);
+    assert_eq!(asked, 0);
+    assert!(text.contains("Screen changed. Press that key again"), "{text}");
+    // A key the screen could not get to for a second. The owner has moved on.
+    let old = Instant::now().checked_sub(Duration::from_secs(1)).expect("a second ago");
+    let (asked, text) = asked_after(vec![News::Key(Key::Char('2'), old)]);
+    assert_eq!(asked, 0);
+    assert!(text.contains("Screen changed. Press that key again"), "{text}");
+    // Keys that go nowhere are not held back.
+    let (asked, text) = asked_after(vec![News::Resized, News::Key(Key::Down, Instant::now())]);
+    assert_eq!(asked, 0);
+    assert!(!text.contains("Screen changed"), "{text}");
 }

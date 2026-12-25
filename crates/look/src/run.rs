@@ -74,6 +74,11 @@ pub(crate) trait Shown: PartialEq + Send + 'static {
     /// then is kept here.
     fn exact(&mut self, _last: &Self) {}
     /// How long until the screen must be drawn again with nothing new, because words on it have had their time.
+    /// What a key would do on the screen as it was last drawn. When a drawing changes this, a key typed before the
+    /// drawing was finished was typed at another screen.
+    fn meaning(_view: &Self::View) -> String {
+        String::new()
+    }
     fn due(_view: &Self::View) -> Option<Duration> {
         None
     }
@@ -156,6 +161,9 @@ impl Shown for Board {
         self.keep_order(last);
     }
 
+    fn meaning(view: &Grid) -> String {
+        view.meaning()
+    }
     fn due(view: &Grid) -> Option<Duration> {
         view.due()
     }
@@ -170,7 +178,8 @@ impl Shown for Board {
 
 /// Everything that can wake the screen.
 pub(crate) enum News {
-    Key(Key),
+    /// With when it was typed.
+    Key(Key, Instant),
     Resized,
     /// There are new facts to pick up.
     Facts,
@@ -217,7 +226,7 @@ fn listen(send: &Sender<News>, arrows: bool) {
         let news = match event::read() {
             Ok(Event::Key(pressed)) if pressed.kind != KeyEventKind::Release => {
                 match key(pressed.code, pressed.modifiers.contains(KeyModifiers::CONTROL), arrows) {
-                    Some(key) => News::Key(key),
+                    Some(key) => News::Key(key, Instant::now()),
                     None => continue,
                 }
             }
@@ -289,9 +298,13 @@ where
     // Another machine was asked for. Until it is here, no key may reach the one that is still on screen.
     let mut switching = None::<Instant>;
     let mut exact = Instant::now();
+    // When the screen was last drawn, and whether that drawing changed what a key does. And whether the terminal
+    // changed its size since, which changes everything on it.
+    let (mut shown, mut resized) = ((Instant::now(), false), false);
     loop {
         let view = views.entry(on(facts.as_deref())).or_default();
         if dirty {
+            let before = S::meaning(view);
             around(true)?;
             terminal
                 .draw(|frame| {
@@ -303,6 +316,8 @@ where
             around(false)?;
             draws += 1;
             dirty = false;
+            shown = (Instant::now(), resized || S::meaning(view) != before);
+            resized = false;
         }
         // Feedback leaves on time, also when nothing else happens.
         let due = S::due(view);
@@ -322,18 +337,23 @@ where
         for item in first.into_iter().chain(news.try_iter()) {
             let view = views.entry(on(facts.as_deref())).or_default();
             match item {
-                News::Key(pressed) if pressed != Key::Char('q') && switching.is_some_and(|since| since.elapsed() < SWITCH) => {
+                News::Key(pressed, _) if pressed != Key::Char('q') && switching.is_some_and(|since| since.elapsed() < SWITCH) => {
                     S::say(view, crate::words!(Fact, "One moment, going to the other machine"));
                     dirty = true;
                 }
-                News::Key(pressed) => {
+                News::Key(pressed, typed) => {
                     (last_key, dirty) = (Instant::now(), true);
+                    // Typed before the screen it would act on was there, or so long ago that the owner has moved on.
+                    let unread = typed.elapsed() > STALE || (typed < shown.0 && shown.1);
                     let ask = match &facts {
                         Some(facts) => facts.press(view, pressed),
                         None => (pressed == Key::Char('q')).then_some(Ask::Quit),
                     };
                     match ask {
                         Some(Ask::Quit) => return Ok(draws),
+                        // A tab that opens under their fingers takes what they type next. Nothing moves; they
+                        // press again, on a screen they have read.
+                        Some(ask) if ask.goes() && unread => S::say(view, crate::words!(Fact, "Screen changed. Press that key again")),
                         // With the machine on screen, because another one may be there by the time this is done.
                         Some(ask) => {
                             switching = ask.switches().then(Instant::now);
@@ -345,7 +365,7 @@ where
                 // What comes after it was typed at another size. It waits until the screen was drawn at this one,
                 // so a key never acts on a screen too small to read.
                 News::Resized => {
-                    dirty = true;
+                    (dirty, resized) = (true, true);
                     break;
                 }
                 News::Facts => {
@@ -518,7 +538,7 @@ mod tests {
         let (send, news) = channel();
         let (hurry, _hurried) = channel();
         let answer = move |ask: Ask, _: Name| {
-            let (Ask::ShowTab(Id(id)) | Ask::GoIn(Id(id))) = ask else { return None };
+            let (Ask::ShowTab(Id(id)) | Ask::GoIn(Id(id), _)) = ask else { return None };
             if id == 1 {
                 thread::sleep(slow);
             }
@@ -527,7 +547,7 @@ mod tests {
         thread::spawn(move || serve(asked, answer, &send, &hurry));
         for (at, id) in tabs.iter().enumerate() {
             // Both asks of the tiles go one at a time: from inside Rex and from any other terminal.
-            let ask = if id % 2 == 0 { Ask::GoIn(Id(*id)) } else { Ask::ShowTab(Id(*id)) };
+            let ask = if id % 2 == 0 { Ask::GoIn(Id(*id), 1) } else { Ask::ShowTab(Id(*id)) };
             asks.send((ask, crate::words!(Name, "atlas"))).expect("sent");
             // The first is with Rex by the time the others are pressed.
             if at == 0 {

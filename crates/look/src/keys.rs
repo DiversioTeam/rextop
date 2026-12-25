@@ -73,8 +73,10 @@ pub enum Ask {
     ShowTab(Id),
     /// Take the Rex app the owner looks at to this tab. Only ever asked on the machine the key was pressed on:
     /// no other machine can send it.
+    /// With the number of the promise the keys made when they were drawn. A key from before the promise changed
+    /// moves nothing.
     #[serde(skip)]
-    GoIn(Id),
+    GoIn(Id, u64),
     /// Show the next machine.
     NextMachine,
     /// Show the one before.
@@ -175,7 +177,7 @@ impl Ask {
     /// What comes next is about another machine.
     /// Whether it takes the owner to a tab.
     pub(crate) const fn goes(&self) -> bool {
-        matches!(self, Self::ShowTab(_) | Self::GoIn(_))
+        matches!(self, Self::ShowTab(_) | Self::GoIn(..))
     }
 
     pub(crate) const fn switches(&self) -> bool {
