@@ -153,7 +153,7 @@ impl Shown for Board {
     }
 
     fn exact(&mut self, last: &Self) {
-        self.still(last);
+        self.keep_order(last);
     }
 
     fn due(view: &Grid) -> Option<Duration> {
@@ -342,7 +342,12 @@ where
                         None => {}
                     }
                 }
-                News::Resized => dirty = true,
+                // What comes after it was typed at another size. It waits until the screen was drawn at this one,
+                // so a key never acts on a screen too small to read.
+                News::Resized => {
+                    dirty = true;
+                    break;
+                }
                 News::Facts => {
                     let Some(mut new) = newest.lock().unwrap_or_else(PoisonError::into_inner).take() else { continue };
                     match &facts {
@@ -412,8 +417,9 @@ pub fn watch(
     show(pause, bell, collect, answer)
 }
 
-/// How old a key for a tab may be when Rex gets to it.
-const STALE: Duration = Duration::from_secs(1);
+/// How old a key for a tab may be when Rex gets to it. Rex then has as long again to say which app is here, so a
+/// key never moves anything more than a second after it was pressed.
+const STALE: Duration = Duration::from_millis(500);
 
 /// Answers what the owner asked for, and sends each answer back as news.
 fn serve(asked: Receiver<(Ask, Name)>, answer: impl Fn(Ask, Name) -> Option<Reply> + Send + Sync + 'static, send: &Sender<News>, hurry: &Sender<()>) {
@@ -512,7 +518,7 @@ mod tests {
         let (send, news) = channel();
         let (hurry, _hurried) = channel();
         let answer = move |ask: Ask, _: Name| {
-            let Ask::ShowTab(Id(id)) = ask else { return None };
+            let (Ask::ShowTab(Id(id)) | Ask::GoIn(Id(id))) = ask else { return None };
             if id == 1 {
                 thread::sleep(slow);
             }
@@ -520,7 +526,9 @@ mod tests {
         };
         thread::spawn(move || serve(asked, answer, &send, &hurry));
         for (at, id) in tabs.iter().enumerate() {
-            asks.send((Ask::ShowTab(Id(*id)), crate::words!(Name, "atlas"))).expect("sent");
+            // Both asks of the tiles go one at a time: from inside Rex and from any other terminal.
+            let ask = if id % 2 == 0 { Ask::GoIn(Id(*id)) } else { Ask::ShowTab(Id(*id)) };
+            asks.send((ask, crate::words!(Name, "atlas"))).expect("sent");
             // The first is with Rex by the time the others are pressed.
             if at == 0 {
                 thread::sleep(Duration::from_millis(60));
@@ -555,6 +563,7 @@ mod tests {
     fn a_key_from_before_rex_was_slow_is_dropped() {
         // By the time Rex is done with the first tab, the owner is in it. The second key must not pull them out.
         assert_eq!(asked_for(&[1, 2], Duration::from_millis(1200)), ["Went to 1", "Rex was slow, so that key was dropped"]);
+        assert_eq!(asked_for(&[1, 2], Duration::from_millis(700)), ["Went to 1", "Rex was slow, so that key was dropped"]);
     }
 
     #[test]

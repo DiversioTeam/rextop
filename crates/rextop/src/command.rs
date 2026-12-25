@@ -128,6 +128,21 @@ pub fn app_here() -> Option<String> {
 
 /// The app the keys on screen promised to move. A key moves only this app, and only while it is still the only one.
 static PROMISED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+/// Whether there is such an app, for the keys to say so.
+static REACH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the keys may say "go to tab".
+#[must_use]
+pub fn reach() -> bool {
+    REACH.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// A key found the promise broken. The keys stop making it at once, without asking Rex again: the next look
+/// every few seconds finds out who is here now.
+pub fn forget() {
+    *PROMISED.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    REACH.store(false, std::sync::atomic::Ordering::Relaxed);
+}
 
 /// Looks which app is here, remembers it for the keys and says whether there is one.
 pub fn promise() -> bool {
@@ -135,6 +150,7 @@ pub fn promise() -> bool {
     let apps = block.and_then(|block| Rex::ClientsOf(&block).ask()).map(|clients| apps(&clients));
     let mut promised = PROMISED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     *promised = keep(promised.take(), apps.as_deref());
+    REACH.store(promised.is_some(), std::sync::atomic::Ordering::Relaxed);
     promised.is_some()
 }
 
@@ -142,6 +158,9 @@ pub fn promise() -> bool {
 /// answer.
 fn keep(promised: Option<String>, apps: Option<&[String]>) -> Option<String> {
     match apps {
+        // Another app than the one that was promised. For one look nothing is promised, so the keys are drawn
+        // again before a key can move it.
+        Some([app]) if promised.as_ref().is_some_and(|before| before != app) => None,
         Some([app]) if !app.is_empty() => Some(app.clone()),
         // No app shows this tab right now. The one that was promised may be in the tab a key took it to, and comes
         // back. A key still moves it only when it is the one app here at that moment.
@@ -330,8 +349,16 @@ mod tests {
         assert_eq!(keep(None, Some(&[])), None);
         // A second app joined, or another app took its place, or Rex gave no answer.
         assert_eq!(keep(Some(one.clone()), Some(&[one.clone(), two.clone()])), None);
-        assert_eq!(keep(Some(one.clone()), Some(std::slice::from_ref(&two))), Some(two));
+        assert_eq!(keep(Some(one.clone()), Some(std::slice::from_ref(&two))), None, "never straight from one app to another");
+        assert_eq!(keep(None, Some(std::slice::from_ref(&two))), Some(two));
         assert_eq!(keep(Some(one), None), None);
+    }
+
+    #[test]
+    fn a_broken_promise_is_dropped_at_once() {
+        super::forget();
+        assert!(!super::reach());
+        assert_eq!(super::promised(), None);
     }
     use serde_json::json;
 

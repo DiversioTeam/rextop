@@ -27,6 +27,8 @@ const FOLD_KEYS: [Hint; 3] = [("arrows", "move"), ("enter", "open or close"), ("
 const NUMBERED: usize = 9;
 /// How long a number that lost its tab is kept away from other tabs. Somebody may still press it for the old one.
 const QUIET: Duration = Duration::from_secs(30);
+/// How long a question must have been on screen before the same key answers it.
+const READ: Duration = Duration::from_millis(800);
 /// How long a line of feedback stays before what it covers comes back.
 const NOTE: Duration = Duration::from_secs(6);
 /// Below this size the screen is cut off, so a key would act on something nobody can read.
@@ -51,8 +53,10 @@ const fn goes(reach: bool) -> &'static str {
 
 /// The keys for the tiles: the longest set that fits. Never more than six. The numbers come first, because one key
 /// is the shortest way to a tab. Then how to reach the tabs that have no number.
-fn tile_keys(reach: bool, width: usize, numbers: Option<(usize, usize)>, astray: bool) -> Vec<Hint> {
+fn tile_keys(reach: bool, width: usize, numbers: Option<(usize, usize)>, astray: bool, beside: bool) -> Vec<Hint> {
     let (short, picked) = if reach { ("go", "go to picked") } else { ("show", "show picked") };
+    // Where tiles stand side by side, up and down alone don't reach every one of them.
+    let (few, with_enter) = if beside { ("←↑↓→", "←↑↓→ enter") } else { ("↑↓", "↑↓ enter") };
     let sets: [Vec<Hint>; 5] = match numbers {
         Some((low, high)) => {
             let range = range(low, high);
@@ -63,18 +67,18 @@ fn tile_keys(reach: bool, width: usize, numbers: Option<(usize, usize)>, astray:
                     vec![]
                 },
                 vec![(range, goes(reach)), ("arrows", "pick"), ("g", picked), ("enter", "details"), ("q", "quit")],
-                vec![(range, goes(reach)), ("↑↓", "pick"), ("enter", "details"), ("q", "quit")],
-                vec![(range, short), ("↑↓", "pick"), ("enter", "details"), ("q", "quit")],
-                vec![(range, short), ("↑↓ enter", "details"), ("q", "quit")],
+                vec![(range, goes(reach)), (few, "pick"), ("enter", "details"), ("q", "quit")],
+                vec![(range, short), (few, "pick"), ("enter", "details"), ("q", "quit")],
+                vec![(range, short), (with_enter, "details"), ("q", "quit")],
             ]
         }
         // Without a number on screen, `g` is the way.
         None => [
             if astray { vec![("arrows", "pick"), ("g", goes(reach)), ("enter", "details"), ("w", "wrong account"), ("q", "quit")] } else { vec![] },
             vec![("arrows", "pick"), ("g", goes(reach)), ("enter", "details"), ("q", "quit")],
-            vec![("↑↓", "pick"), ("g", goes(reach)), ("enter", "details"), ("q", "quit")],
-            vec![("↑↓", "pick"), ("g", short), ("enter", "details"), ("q", "quit")],
-            vec![("↑↓ enter", "details"), ("g", short), ("q", "quit")],
+            vec![(few, "pick"), ("g", goes(reach)), ("enter", "details"), ("q", "quit")],
+            vec![(few, "pick"), ("g", short), ("enter", "details"), ("q", "quit")],
+            vec![(with_enter, "details"), ("g", short), ("q", "quit")],
         ],
     };
     let wide = |keys: &Vec<Hint>| 2 + keys.iter().map(|(key, does)| key.width() + 1 + does.len()).sum::<usize>() + 3 * keys.len().saturating_sub(1);
@@ -435,8 +439,12 @@ pub struct Grid {
     fell: bool,
     /// A key that was answered with the name of the tab it means now. The same key again goes there.
     question: Option<Question>,
-    /// Where the cursor was when the tiles were last drawn. `g` goes only to a tab that was seen under the cursor.
+    /// Where the cursor was when the screen was last drawn: on the tiles, or the tab whose page was open. `g` goes
+    /// only to a tab that was seen under the cursor.
     painted: Option<Spot>,
+    /// What the keys said when the screen was last drawn: "go to tab", or "show in Rex". A key does what was read,
+    /// also when newer facts arrive together with it.
+    reach: bool,
     /// The terminal is smaller than the smallest screen, so part of it is cut off.
     cramped: bool,
 }
@@ -448,8 +456,9 @@ struct Question {
     /// The tab the words name. An answer counts for this tab only.
     id: Id,
     text: Fact,
-    /// The words have been on screen. Before that, a second press is no answer: it may be the same press twice.
-    shown: bool,
+    /// Since when the words have been on screen. A press before that, or sooner than anybody can read them, is no
+    /// answer: it may be the same press twice, or a key held down.
+    shown: Option<Instant>,
 }
 
 impl Default for Grid {
@@ -467,6 +476,7 @@ impl Default for Grid {
             fell: false,
             question: None,
             painted: None,
+            reach: false,
             cramped: false,
         }
     }
@@ -544,13 +554,15 @@ impl Grid {
     fn sync(&mut self, plan: &Plan) -> Vec<Vec<Spot>> {
         let rows = plan.spots();
         let all: Vec<Spot> = rows.iter().flatten().copied().collect();
-        // A tab that was closed in Rex, or a group that is empty now, leaves the cursor at the top.
+        // A tab that was closed in Rex, or a group that is empty now, leaves the cursor at the top. A cursor on the
+        // name of a group that emptied was on no tab, so no key was meant for one.
         let gone = self.spot.is_some_and(|spot| !all.contains(&spot));
+        let tab = matches!(self.spot, Some(Spot::Tile(_)));
         if self.spot.is_none() || gone {
             self.spot = all.first().copied();
         }
         // No key of the owner takes the cursor's tab away. It closed, and the next key was meant for it.
-        self.fell |= gone;
+        self.fell |= gone && tab;
         rows
     }
 
@@ -585,6 +597,7 @@ impl Grid {
     pub(crate) fn later(&mut self, by: Duration) {
         let earlier = |at: &mut Instant| *at = at.checked_sub(by).unwrap_or(*at);
         self.note.iter_mut().for_each(|(_, at)| earlier(at));
+        self.question.iter_mut().filter_map(|question| question.shown.as_mut()).for_each(earlier);
         self.freed.iter_mut().flatten().for_each(earlier);
     }
 
@@ -595,7 +608,7 @@ impl Grid {
 
     /// Asks a key back which tab it means. The words stay until a key answers them, whatever else is said meanwhile.
     fn ask(&mut self, key: Key, tile: &Tile, text: Fact) {
-        self.question = Some(Question { key, id: tile.id, text, shown: false });
+        self.question = Some(Question { key, id: tile.id, text, shown: None });
     }
 
     /// The feedback to show now. A question comes before anything Rex has to say: it is what must be read.
@@ -613,12 +626,12 @@ impl Grid {
 
     /// Asks Rex for a tab, and says so at once: a second press would land in that tab. Inside Rex it asks for the app
     /// the keys promised. From any other terminal it asks Rex to show the tab.
-    fn go(&mut self, tile: &Tile, reach: bool) -> Option<Ask> {
+    fn go(&mut self, tile: &Tile) -> Option<Ask> {
         (self.spot, self.fell) = (Some(Spot::Tile(tile.id)), false);
         // They named this tab themselves, so the next g is about it too.
         self.painted = self.spot;
         self.say(crate::words!(Fact, "Going to {}", self.named(tile, 9)));
-        Some(if reach { Ask::GoIn(tile.id) } else { Ask::ShowTab(tile.id) })
+        Some(if self.reach { Ask::GoIn(tile.id) } else { Ask::ShowTab(tile.id) })
     }
 
     /// Gives the tabs in sight a number, if one is free. A tab keeps its number until it closes. The number of a tab
@@ -651,7 +664,8 @@ impl Grid {
                 empty.or(hidden).or(last)
             };
             let Some(at) = free.or_else(|| waits(*turn).then(lent).flatten()) else { continue };
-            if !rested(&at) || self.slots[at].is_some() {
+            // A number that meant another tab before first says which tab it means now, for half a minute from here.
+            if self.freed[at].is_some() || self.slots[at].is_some() {
                 self.freed[at] = Some(now);
             }
             self.slots[at] = Some(*id);
@@ -680,7 +694,9 @@ impl Grid {
         self.note = None;
         // A question is answered by the same key, about the same tab, after it was on screen. Anything else takes it back.
         let asked = self.question.take();
-        let answers = |key: Key, tile: &Tile| asked.as_ref().is_some_and(|question| question.shown && question.key == key && question.id == tile.id);
+        let answers = |key: Key, tile: &Tile| {
+            asked.as_ref().is_some_and(|question| question.shown.is_some_and(|since| since.elapsed() >= READ) && question.key == key && question.id == tile.id)
+        };
         if key == Key::Char('q') {
             return Some(Ask::Quit);
         }
@@ -691,20 +707,22 @@ impl Grid {
         if let Page::Open(id) = self.page {
             // A key meant for a tab that just closed must not reach the one that takes its place.
             let Some(one) = board.tile(id) else {
-                self.left();
+                // Rex gave no answer: nothing closed, and the page is there again when Rex is.
+                if board.tiles.is_some() {
+                    self.left();
+                }
                 return None;
             };
             match key {
+                // Only from a page that was on screen. Keys can open a page and press g before anybody saw whose it is.
+                Key::Char('g') if self.painted != Some(Spot::Tile(id)) => {}
                 // Back on the tiles afterwards, with the cursor on that tab: the next look is for the next tab.
                 Key::Char('g') => {
                     self.back(id, one.turn());
-                    return self.go(one, board.reach);
+                    return self.go(one);
                 }
-                Key::Esc => {
-                    self.back(id, one.turn());
-                    // They were reading this tab's page, so they know where the cursor lands.
-                    self.painted = self.spot;
-                }
+                // A page that was read leaves the cursor where they know it is. One that was never drawn doesn't.
+                Key::Esc => self.back(id, one.turn()),
                 Key::Up => self.scroll = self.scroll.saturating_sub(1),
                 Key::Down => self.scroll += 1,
                 Key::PageUp => self.scroll = self.scroll.saturating_sub(10),
@@ -712,6 +730,14 @@ impl Grid {
                 _ => {}
             }
             return None;
+        }
+        // Rex gave no answer. Nothing closed, so nothing moves until the tabs are back.
+        if board.tiles.is_none() {
+            return match key {
+                Key::Next => Some(Ask::NextMachine),
+                Key::Previous => Some(Ask::PreviousMachine),
+                _ => None,
+            };
         }
         let (width, height) = self.size;
         let plan = self.plan(board, width, height - 6);
@@ -733,10 +759,12 @@ impl Grid {
             if !answers(key, tile) {
                 let press = if key == Key::Enter { "enter" } else { "g" };
                 // On a narrow screen what to press comes before why.
+                // A line of words holds 76 characters, and the end is what to press.
+                let room = |rest: usize| (self.size.0.min(78).saturating_sub(4 + rest)).max(8);
                 let text = if self.fell && self.size.0 >= 60 {
-                    crate::words!(Fact, "That tab closed. Now on {}. Press {} again", self.named(tile, 40), press)
+                    crate::words!(Fact, "That tab closed. Now on {}. Press {} again", cut(tile.name.as_str(), room(38 + press.len())), press)
                 } else {
-                    crate::words!(Fact, "Now on {}. Press {} again", self.named(tile, 21 + press.len()), press)
+                    crate::words!(Fact, "Now on {}. Press {} again", cut(tile.name.as_str(), room(21 + press.len())), press)
                 };
                 self.ask(key, tile, text);
                 return None;
@@ -759,7 +787,7 @@ impl Grid {
                 None => {}
             },
             Key::Char('g') => match self.picked(board) {
-                Some(tile) => return self.go(tile, board.reach),
+                Some(tile) => return self.go(tile),
                 None => self.say(crate::words!(Fact, "Pick a tab first")),
             },
             // Picks the next tab on the wrong account, wherever it is. It never goes there: that is for g.
@@ -802,7 +830,7 @@ impl Grid {
                         self.freed[at] = None;
                         // The tab may be out of sight or in a closed group. It is still the tab that was read.
                         self.back(tile.id, tile.turn());
-                        return self.go(tile, board.reach);
+                        return self.go(tile);
                     }
                 }
             }
@@ -982,7 +1010,10 @@ impl Grid {
         let keys = match self.spot {
             Some(Spot::Fold(_)) if width >= 56 => FOLD_KEYS.to_vec(),
             Some(Spot::Fold(_)) => FOLD_KEYS[1..].to_vec(),
-            _ => tile_keys(board.reach, width, numbers.clone().min().zip(numbers.max()), board.tiles.iter().flatten().any(Tile::wrong)),
+            _ => {
+                let beside = plan.bands.iter().any(|band| matches!(band, Band::Tiles { tiles, .. } if tiles.len() > 1));
+                tile_keys(board.reach, width, numbers.clone().min().zip(numbers.max()), board.tiles.iter().flatten().any(Tile::wrong), beside)
+            }
         };
         out.extend([if self.noted().is_some() && !beside { self.status(width) } else { further }, hints(&keys, width)]);
         out
@@ -1093,19 +1124,25 @@ impl Grid {
             self.note = None;
         }
         let (width, height) = (width.max(SMALLEST.0), height.max(SMALLEST.1));
-        self.size = (width, height);
+        (self.size, self.reach) = ((width, height), board.reach);
         if let Page::Open(id) = self.page {
             // An open page never turns into the page of another tab.
             match board.tile(id) {
-                Some(one) => return Picture(self.open(board, one, width, height)),
+                Some(one) => {
+                    // This tab's page has been on screen from here on, so g on it is about a tab that was read.
+                    self.painted = Some(Spot::Tile(id));
+                    return Picture(self.open(board, one, width, height));
+                }
+                // Rex gave no answer. The page is kept for when it does.
+                None if board.tiles.is_none() => return Picture(self.tiles(board, width, height)),
                 None => self.left(),
             }
         }
         let picture = Picture(self.tiles(board, width, height));
-        // The question has been on screen from here on, so the same key again is an answer to it. And the cursor
-        // has been seen where it is.
+        // The question has been on screen from here on, so the same key again is an answer to it, once there was
+        // time to read it. And the cursor has been seen where it is.
         if let Some(question) = &mut self.question {
-            question.shown = true;
+            question.shown.get_or_insert_with(Instant::now);
         }
         self.painted = self.spot;
         picture

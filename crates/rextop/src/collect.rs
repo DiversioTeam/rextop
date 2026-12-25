@@ -78,8 +78,9 @@ enum Missed {
 }
 
 /// How long Rex may take to say which app is here. After that the owner may have gone on by hand, and a tab
-/// that opens under their fingers takes what they type.
-const PATIENCE: Duration = Duration::from_secs(1);
+/// that opens under their fingers takes what they type. A key waits half a second for Rex at most before this, so
+/// nothing moves more than a second after its key.
+const PATIENCE: Duration = Duration::from_millis(500);
 
 /// Takes the owner to a tab, the way the key on screen said it would. "Go to tab" moves the app the keys promised,
 /// also into another session, and nothing else: when that app is gone or no longer the only one, putting the tab in
@@ -92,8 +93,11 @@ fn go(keys: Keys, session: &str, window: &str) -> Result<Went, Missed> {
     match route(keys, promised, inside, asked.elapsed()) {
         Route::App(app) => ran(Rex::ShowIn(&app, session, window).run(), Went::There),
         Route::Nothing(missed) => {
-            // The keys on screen promised too much. They say so from the next look on.
-            crate::command::promise();
+            // The keys on screen promised too much. They stop at once, and Rex is not asked again on the way: the
+            // owner is told first.
+            if missed == Missed::NoApp {
+                crate::command::forget();
+            }
             Err(missed)
         }
         Route::Front(went) => ran(Rex::Show(session, window).run(), went),
@@ -107,6 +111,16 @@ enum Keys {
     GoIn,
     /// "Show in Rex": the tab comes to the front in its session.
     Show,
+}
+
+impl Keys {
+    /// Only "go to tab" ever moves an app.
+    const fn of(ask: &Ask) -> Self {
+        match ask {
+            Ask::GoIn(_) => Self::GoIn,
+            _ => Self::Show,
+        }
+    }
 }
 
 /// What a key on the tiles may ask Rex for.
@@ -133,8 +147,10 @@ fn route(keys: Keys, promised: Option<Result<String, ()>>, inside: bool, took: D
 /// What this machine is called.
 #[must_use]
 pub fn machine_name() -> String {
-    let name = sysinfo::System::host_name().unwrap_or_default();
-    name.split('.').next().unwrap_or_default().to_owned()
+    // Read once. A laptop's name can change with the network, and the screen keeps its place by this name.
+    static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let read = || sysinfo::System::host_name().unwrap_or_default().split('.').next().unwrap_or_default().to_owned();
+    NAME.get_or_init(read).clone()
 }
 
 impl Collector {
@@ -431,7 +447,7 @@ impl Latest {
                 None => (say(words!(Fact, "Rex could not open a new tab on {}", here)), None),
             },
             // From the tiles, on this machine.
-            Ask::ShowTab(id) | Ask::GoIn(id) => match self.show_tile(if matches!(ask, Ask::GoIn(_)) { Keys::GoIn } else { Keys::Show }, *id) {
+            Ask::ShowTab(id) | Ask::GoIn(id) => match self.show_tile(Keys::of(ask), *id) {
                 // The owner is in that tab now, and reads this on the way back.
                 // With its name: they may have pressed the number of another tab than they meant.
                 Ok((place, Went::There, name)) => (say(words!(Fact, "You went to {}", name.as_str())), Some(place)),
@@ -472,8 +488,14 @@ mod tests {
         // The promise was taken back after the keys were drawn. They still said "go to tab", so nothing else moves.
         assert_eq!(route(Keys::GoIn, None, true, quick), Route::Nothing(Missed::NoApp));
         assert_eq!(route(Keys::GoIn, None, false, quick), Route::Nothing(Missed::NoApp));
-        // Rex took seconds to say which app is here. The owner may type somewhere else by now.
+        // Rex took too long to say which app is here. The owner may type somewhere else by now.
         assert_eq!(route(Keys::GoIn, Some(Ok("client:7".into())), true, Duration::from_secs(4)), Route::Nothing(Missed::Slow));
+        assert_eq!(route(Keys::GoIn, Some(Ok("client:7".into())), true, Duration::from_millis(700)), Route::Nothing(Missed::Slow));
+        // Only the ask that the keys "go to tab" send may move an app.
+        assert_eq!(Keys::of(&Ask::GoIn(look::Id(3))), Keys::GoIn);
+        for other in [Ask::ShowTab(look::Id(3)), Ask::GoToTab(look::Id(3)), Ask::NextMachine] {
+            assert_eq!(Keys::of(&other), Keys::Show);
+        }
         // The keys said "show in Rex", whatever was promised meanwhile.
         assert_eq!(route(Keys::Show, None, false, quick), Route::Front(Went::InFront));
         assert_eq!(route(Keys::Show, None, true, quick), Route::Front(Went::Unsure));

@@ -299,8 +299,11 @@ pub fn board(reading: &Reading) -> Board {
 /// The session and the tab behind a tile, and what the tab is called.
 #[must_use]
 pub fn place(reading: &Reading, tile: Id) -> Option<(String, String, String)> {
-    let tab = reading.tabs.as_ref()?.values().find(|tab| id(&tab.session, &tab.window) == tile)?;
-    Some((tab.session.clone(), tab.window.clone(), tab.label.clone()))
+    let mut panes = reading.tabs.as_ref()?.values().filter(|tab| id(&tab.session, &tab.window) == tile).peekable();
+    let tab = *panes.peek()?;
+    // The name the tile shows: the first pane that has one.
+    let label = panes.map(|pane| &pane.label).find(|label| !label.is_empty()).unwrap_or(&tab.label);
+    Some((tab.session.clone(), tab.window.clone(), label.clone()))
 }
 
 /// A machine with every kind of tab, invented.
@@ -390,6 +393,10 @@ mod tests {
         assert_eq!(found("session:1"), Some(("session:1".to_owned(), "window:3".to_owned())));
         assert_eq!(found("session:2"), Some(("session:2".to_owned(), "window:3".to_owned())));
         // With the name of the tab, for the answer after a key.
+        assert_eq!(place(&two, id("session:2", "window:3")).map(|(.., name)| name).as_deref(), Some("Elsewhere"));
+        // A shell pane without a name can come before the agent's pane. The answer still names the tab as its tile does.
+        let shell = Tab { session: "session:2".into(), window: "window:3".into(), label: String::new(), agent: None };
+        two.tabs.as_mut().expect("tabs").insert("block:a".to_owned(), shell);
         assert_eq!(place(&two, id("session:2", "window:3")).map(|(.., name)| name).as_deref(), Some("Elsewhere"));
         let mut silent = sample();
         silent.tabs = None;

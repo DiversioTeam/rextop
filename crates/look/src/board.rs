@@ -205,12 +205,6 @@ impl Board {
     /// Keeps the numbers of the last reading where they only trembled, so the screen is still until something happens.
     pub(crate) fn calm(&mut self, last: &Self) {
         self.memory.calm(last.memory);
-        self.still(last);
-    }
-
-    /// The same for the tabs alone. A tab's size is never further than a fifth from what is shown, so it has no
-    /// need to be exact now and then, and two tabs never trade places over a few megabytes.
-    pub(crate) fn still(&mut self, last: &Self) {
         for tile in self.tiles.iter_mut().flatten() {
             let Some(old) = last.tile(tile.id) else { continue };
             // A fifth more or less is the same amount to whoever looks at it.
@@ -221,7 +215,35 @@ impl Board {
                 tile.cpu = old.cpu;
             }
         }
-        // The order follows the sizes that are shown, or two tabs would trade places over a few megabytes.
         self.sort();
+        self.keep_order(last);
+    }
+
+    /// Keeps tabs without an agent in the order they had, also when the sizes are taken as they are. One of them
+    /// moves ahead of its neighbour only when it is clearly the bigger one, by more than a fifth. So two tabs never
+    /// trade places over a few megabytes, and no size on screen has to stay wrong to keep them still.
+    pub(crate) fn keep_order(&mut self, last: &Self) {
+        let Some(tiles) = &mut self.tiles else { return };
+        let start = tiles.iter().position(|tile| tile.lead().is_none()).unwrap_or(tiles.len());
+        let rest = &mut tiles[start..];
+        // They come last. If that ever changes, the plain order by size is still a right one.
+        if rest.iter().any(|tile| tile.lead().is_some()) {
+            return;
+        }
+        let was = |tile: &Tile| last.tiles.iter().flatten().filter(|old| old.lead().is_none()).position(|old| old.id == tile.id).unwrap_or(usize::MAX);
+        // New ones come after those that were there, biggest first as they were sorted.
+        rest.sort_by_cached_key(was);
+        loop {
+            let mut moved = false;
+            for at in 1..rest.len() {
+                if rest[at].mb * 5 > rest[at - 1].mb * 6 {
+                    rest.swap(at - 1, at);
+                    moved = true;
+                }
+            }
+            if !moved {
+                break;
+            }
+        }
     }
 }

@@ -104,18 +104,23 @@ A key never reaches another tab than the one you read:
 - The number of a tab that closed says "No 4 here. Arrows pick, g goes". For half a minute it is
   given to no tab that doesn't wait for you.
 - A tab on screen that waits for you has a number. When all nine are taken it borrows one from a
-  tab that doesn't wait, and for half a minute that number first says which tab it means now
-  ("9 is now Release notes. Press 9 again"). The same number again goes there. Once asked, the
-  question has no time limit: read it as long as you like. It is taken back when the number
-  changes hands again. Only when nine waiting tabs hold all the numbers does a tenth have none.
-- `g` goes only to a tab the cursor was drawn on. When the cursor's own tab closes, or keys
-  arrive faster than the screen is drawn, the first `g` only names the tab the cursor is on now
-  ("Now on Docs cleanup. Press g again").
+  tab that doesn't wait. Only when nine waiting tabs hold all the numbers does a tenth have none.
+- A number that meant another tab before first says which tab it means now, for half a minute
+  from when it changed hands ("9 is now Release notes. Press 9 again"). The same number again
+  goes there, once the words have been on screen long enough to read: a key held down is no
+  answer. Once asked, the question has no time limit. It is taken back when the number changes
+  hands again.
+- `g` goes only to a tab the cursor was drawn on, or whose page was on screen. When the cursor's
+  own tab closes, or keys arrive faster than the screen is drawn, the first `g` only names the
+  tab the cursor is on now ("Now on Docs cleanup. Press g again").
 - One tab at a time. Keys pressed while Rex is busy with one are not all carried out: the last
-  of them decides, and a key Rex could not get to within a second is dropped and said so.
-- Inside Rex a key moves only the one app the keys promised. If that app is gone, a second one
-  connected, or Rex needs more than a second to say which app is here, nothing moves and the
-  screen says so. No other machine can ask for an app to move here.
+  of them decides, and a key Rex could not get to within half a second is dropped and said so.
+- A key does what the keys on screen said when you pressed it. Inside Rex it moves only the one
+  app the keys promised. If that app is gone, another one took its place, a second one
+  connected, or Rex needs more than half a second to say which app is here, nothing moves and
+  the screen says so. No other machine can ask for an app to move here.
+- When Rex gives no answer for a moment, nothing counts as closed: the cursor and an open page
+  are where they were when the tabs are back.
 - What the screen says after a key stays for six seconds, on a line of its own where one is
   free.
 - On a terminal smaller than 38 by 20 the screen is cut off, so these keys do nothing.
