@@ -340,6 +340,10 @@ where
     loop {
         let view = views.entry(on(facts.as_deref())).or_default();
         if dirty {
+            // A key handled since the last drawing may have changed what keys mean, and this drawing may change
+            // it back, as when w finds nothing: the cursor is where it was. A key typed meanwhile was still typed
+            // before the answer could be read.
+            let stirred = S::meaning(view) != drawn;
             around(true)?;
             terminal
                 .draw(|frame| {
@@ -356,7 +360,7 @@ where
             // Against the last finished drawing: a key handled since may itself have changed what keys mean, as
             // leaving a tab's page does, and a key typed before this drawing was typed at the screen before it.
             let meaning = S::meaning(view);
-            shown = (Instant::now(), resized || meaning != drawn);
+            shown = (Instant::now(), resized || stirred || meaning != drawn);
             drawn = meaning;
             resized = false;
         }

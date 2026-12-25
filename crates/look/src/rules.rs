@@ -1447,7 +1447,7 @@ fn the_words_after_a_key_say_what_to_do_next() {
     assert!(view.draw(&board, 38, 20).text().contains("g shows Flaky test hunt in Rex"));
     // A number nobody has names the keys that work.
     view.press(Key::Char('9'), &board);
-    assert!(view.draw(&board, 38, 20).text().contains("No 9 here. Arrows pick, g goes"));
+    assert!(view.draw(&board, 38, 20).text().contains("No 9 here. Arrows pick, g shows"));
     // Where an account could not be read, w does not say that all is well.
     let mut unsure = Board { tiles: board.tiles.as_ref().map(|tiles| tiles.iter().filter(|tile| !tile.wrong()).cloned().collect()), ..board.clone() };
     let (mut view, _) = tabs_at(&unsure, 80, 24, &[Key::Char('w')]);
@@ -1762,7 +1762,7 @@ fn the_small_screen_keeps_the_end_of_every_question() {
     }
     // A number nobody sees says how to reach the other tabs.
     let (mut view, _) = tabs_at(&before, 38, 20, &[Key::Char('9')]);
-    assert!(view.draw(&before, 38, 20).text().contains("No 9 here. Arrows pick, g goes"));
+    assert!(view.draw(&before, 38, 20).text().contains("No 9 here. Arrows pick, g shows"));
     // A phone's keyboard often has no esc, so the way back names the key it has.
     let (_, page) = tabs_at(&before, 38, 20, &[Key::Enter]);
     assert!(page.text().lines().last().is_some_and(|keys| keys.contains("esc/backspace back")), "{}", page.text());
@@ -2566,19 +2566,22 @@ fn a_question_counts_time_from_when_keys_were_typed() {
     view.later(Duration::from_secs(1));
     let early = Instant::now().checked_sub(Duration::from_millis(500)).expect("half a second ago");
     assert_eq!(view.press_at(Key::Char('g'), &board, early), None, "typed 0.5 s after the question appeared");
-    // A held key: each repeat was typed a tenth of a second after the last, however late they are handled. The
-    // question has been on screen long enough, and still a repeat is no answer.
+    // A held key: the press that raised the question, then a repeat every tenth of a second for a second and a
+    // half, handled seconds later. The question has long been readable, and still no repeat is an answer.
     let (mut view, _) = tabs_at(&board, 100, 34, &[]);
-    let start = Instant::now().checked_sub(Duration::from_secs(3)).expect("a while ago");
     view.press(Key::Char('m'), &board);
-    assert_eq!(view.press_at(Key::Char('g'), &board, start), None);
+    assert_eq!(view.press(Key::Char('g'), &board), None);
     view.draw(&board, 100, 34);
-    view.later(Duration::from_secs(2));
-    for tenth in 1..=5 {
-        let typed = start + Duration::from_millis(tenth * 100);
-        assert_eq!(view.press_at(Key::Char('g'), &board, typed), None, "repeat {tenth}, handled seconds later");
+    view.flushed();
+    view.later(Duration::from_secs(3));
+    let raised = Instant::now().checked_sub(Duration::from_secs(3)).expect("three seconds ago");
+    for tenth in 1..=15 {
+        let typed = raised + Duration::from_millis(tenth * 100);
+        assert_eq!(view.press_at(Key::Char('g'), &board, typed), None, "repeat {tenth}");
         view.draw(&board, 100, 34);
     }
+    // Let go, and pressed once more a while later: that is an answer.
+    assert!(view.press_at(Key::Char('g'), &board, raised + Duration::from_millis(2500)).is_some());
     let (mut view, _) = tabs_at(&board, 100, 34, &[]);
     ask(&mut view);
     view.later(Duration::from_secs(2));
@@ -2602,6 +2605,20 @@ fn a_question_is_still_owed_after_a_key_while_rex_was_silent() {
     assert!(text.contains("Now on Api rate limits. Press g again"), "{text}");
     // And g right away is still too early to be an answer.
     assert_eq!(view.press(Key::Char('g'), &board), None);
+    // What was hidden was not being read: after a long silence, g right after the tabs are back is no answer.
+    let (mut held, _) = tabs_at(&board, 100, 34, &[]);
+    held.press(Key::Char('m'), &board);
+    assert_eq!(held.press(Key::Char('g'), &board), None);
+    held.draw(&board, 100, 34);
+    held.flushed();
+    held.draw(&silent, 100, 34);
+    held.later(Duration::from_secs(3));
+    held.draw(&board, 100, 34);
+    held.flushed();
+    assert_eq!(held.press(Key::Char('g'), &board), None, "on screen again for a moment only");
+    held.draw(&board, 100, 34);
+    held.later(Duration::from_secs(1));
+    assert!(held.press(Key::Char('g'), &board).is_some());
     // While Rex is silent the question is owed, not shown: its key does nothing just then.
     view.draw(&board, 100, 34);
     let quiet = view.draw(&silent, 100, 34).text();
@@ -2762,6 +2779,19 @@ fn a_dropped_key_is_still_a_press_and_never_talks_over_an_answer() {
     view.dropped(Key::Char('2'), Instant::now());
     let text = view.draw(&board, 80, 24).text();
     assert!(text.contains("Going to Billing webhooks") && !text.contains("Press that key again"), "{text}");
+    // The same when the drawing between the two presses was slow: the second was typed a tenth of a second after
+    // the first, and is handled most of a second later.
+    let (mut view, _) = tabs_at(&board, 80, 24, &[]);
+    assert!(view.press(Key::Char('2'), &board).is_some());
+    let typed = Instant::now() + Duration::from_millis(100);
+    view.later(Duration::from_millis(700));
+    view.dropped(Key::Char('2'), typed.checked_sub(Duration::from_millis(700)).expect("then"));
+    let text = view.draw(&board, 80, 24).text();
+    assert!(text.contains("Going to Billing webhooks") && !text.contains("Press that key again"), "{text}");
+    // A key dropped long after something was said is told so.
+    view.later(Duration::from_secs(2));
+    view.dropped(Key::Char('3'), Instant::now());
+    assert!(view.draw(&board, 80, 24).text().contains("Press that key again"));
 
     // w found no tab on the wrong account and said so. A g that came with it is dropped, and does not replace
     // that answer with "press again": pressing again would go to a tab nobody asked for.
@@ -2805,4 +2835,25 @@ fn the_words_for_g_say_what_it_does_from_this_terminal() {
     assert!(text.contains("g goes to Payments refactor"), "{text}");
     let text = tabs_at(&inside, 44, 40, &[Key::Char('m'), Key::Char('w')]).1.text();
     assert!(text.contains("Personal, not Company. g goes there"), "{text}");
+}
+
+#[test]
+fn a_closed_group_keeps_its_mark_and_names_the_key_on_the_smallest_screen() {
+    // Five quiet tabs, one of them on the wrong account, and enough waiting tabs that the group is closed.
+    let board = with(&board(), "Trip planning", |tile| {
+        tile.workers[0].account = Some(crate::Account { label: crate::Name::fit("Personal"), checked: true, set_up_as: Some(crate::Name::fit("Company")) });
+    });
+    for width in [38, 39, 40, 44, 60, 100] {
+        let (mut view, _) = tabs_at(&board, width, 24, &[]);
+        for _ in 0..12 {
+            view.press(Key::Down, &board);
+        }
+        let text = view.draw(&board, width, 24).text();
+        let Some(heading) = text.lines().find(|line| line.trim_start().starts_with("Quiet") && line.contains("wrong account")) else { continue };
+        assert!(heading.trim_end().ends_with('▸'), "{width}: {heading}");
+        assert!(heading.contains(" w 1 "), "{width}: {heading}");
+        assert!(heading.chars().count() <= width, "{width}: {heading}");
+    }
+    let small = tabs_at(&board, 38, 24, &[Key::Down, Key::Down, Key::Down, Key::Down, Key::Down, Key::Down, Key::Down, Key::Down]).1.text();
+    assert!(small.lines().any(|line| line.contains("Quiet") && line.contains("w 1 wrong account") && line.trim_end().ends_with('▸')), "{small}");
 }

@@ -939,7 +939,8 @@ impl Grid {
         }
         // Something was said a moment ago by the key before this one, as "No tab is on the wrong account". That is
         // the answer to read. "Press that key again" on top of it would send the person where they did not ask to go.
-        if self.note.as_ref().is_some_and(|(_, since)| since.elapsed() < Duration::from_millis(500)) {
+        // Counted from when the dropped key was typed: a slow drawing between the two keys changes nothing.
+        if self.note.as_ref().is_some_and(|(_, since)| typed.saturating_duration_since(*since) < Duration::from_millis(500)) {
             return;
         }
         // On a tab's page a number does nothing, so there is nothing to press again.
@@ -1129,7 +1130,8 @@ impl Grid {
                 let at = number as usize - '1' as usize;
                 // The number as it was last drawn on that tab. A tab that closed since then has none.
                 match self.slots[at].and_then(|id| board.tile(id)) {
-                    None => self.say(crate::words!(Fact, "No {} here. Arrows pick, g goes", number)),
+                    None if self.reach.0 => self.say(crate::words!(Fact, "No {} here. Arrows pick, g goes", number)),
+                    None => self.say(crate::words!(Fact, "No {} here. Arrows pick, g shows", number)),
                     // The number meant another tab a moment ago. The first press only shows which tab has it now.
                     Some(tile) if (self.freed[at].is_some_and(|since| since.elapsed() < QUIET) || owed(key, tile)) && !answers(key, tile) => {
                         self.back(tile.id, tile.turn());
@@ -1167,6 +1169,8 @@ impl Grid {
         // With the key that finds it: a closed group is the one place such a tab can be on screen and not be seen.
         let wrong = if *open == Some(false) && astray > 0 { format!(" · w {astray} on the wrong account") } else { String::new() };
         let start = Line::default().add(tone, if picked { "▌ " } else { "  " }).bold(tone, name).add(Tone::Dim, format!("  {count}"));
+        // On the smallest screen in fewer words: the mark that says the group is closed must not be cut off.
+        let wrong = if !wrong.is_empty() && start.width() + wrong.width() + mark.width() > width { format!(" · w {astray} wrong account") } else { wrong };
         // Where both don't fit, the account matters more than the memory.
         let held = if start.width() + held.width() + wrong.width() + mark.width() <= width { held } else { String::new() };
         let said = !held.is_empty();
@@ -1643,6 +1647,10 @@ impl Grid {
         // for a key that comes with the next ones, and no tab counts as seen under the cursor.
         if board.tiles.is_none() {
             self.painted = None;
+            // The question is owed and not shown. It is read from when it is on screen again, not from before.
+            if let Some(question) = &mut self.question {
+                question.shown = None;
+            }
             return Picture(self.tiles(board, width, height));
         }
         // Rex says there are no tabs. Then no number means one and no question is open.
