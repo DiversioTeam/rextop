@@ -96,9 +96,11 @@ read as one column; only a tab under 50 MB keeps its megabytes.
 
 `m` lists the same tabs by memory, the one that holds the most first, each with its size, a bar
 on one scale and what its agent is doing. Tabs in a closed group are in the list too. What
-could not be measured comes last, without a size. A tab keeps the number it has on the tiles,
-the cursor stays on its tab, and every other key works as on the tiles. `m` or `esc` leads
-back. Rows stay where they are while sizes only tremble: a tab moves up when it is bigger by
+could not be measured comes last, without a size. The list opens with the cursor on its first
+row, so `m` and then `g` go to the tab that holds the most. A tab keeps the number it has on
+the tiles, the cursor stays on its tab while rows move, and every other key works as on the
+tiles. `m` or `esc` leads back, with the cursor on the tab picked in the list. A row on the
+wrong account still says what its agent does ("working for 6m · Personal, not Company"). Rows stay where they are while sizes only tremble: a tab moves up when it is bigger by
 more than a fifth than one above it.
 
 What a tab takes of the processor is said as a part of the machine ("1.8 of 16 cores"), in the

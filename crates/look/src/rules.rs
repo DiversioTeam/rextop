@@ -2200,13 +2200,16 @@ fn processor_use_is_said_as_a_part_of_the_machine_and_only_when_it_is_news() {
     // A tab whose programs do nothing says so. Only a tab where nothing could be measured has no line for it.
     let idle = tabs_at(&board, 100, 34, &[Key::Enter]).1.text();
     assert!(idle.contains("Login page copy") && idle.lines().any(|line| line.contains("Processor") && line.contains("Almost idle")), "{idle}");
-    let bottom = [Key::Char('m'), Key::PageDown, Key::PageDown, Key::PageDown, Key::PageDown, Key::Enter];
+    let mut bottom = vec![Key::Char('m')];
+    bottom.extend([Key::PageDown; 12]);
+    bottom.push(Key::Enter);
     let none = tabs_at(&board, 100, 34, &bottom).1.text();
     assert!(none.contains("Old spike") && !none.contains("Processor"), "{none}");
     // The list says what all tabs take together, and the account never hides what one tab takes.
     let list = tabs_at(&board, 100, 34, &[Key::Char('m')]).1.text();
     assert!(list.contains("Most memory first   processor 2.9 of 16 cores"), "{list}");
-    assert!(list.contains("Personal, not Company · 1.0 of 16 cores"), "{list}");
+    let roomy = tabs_at(&board, 130, 34, &[Key::Char('m')]).1.text();
+    assert!(roomy.contains("working for 6m · Personal, not Company · 1.0 of 16 cores"), "{roomy}");
     let calm = Board {
         tiles: board.tiles.clone().map(|mut tiles| {
             tiles.iter_mut().for_each(|tile| tile.cpu = 0);
@@ -2238,7 +2241,7 @@ fn m_lists_the_tabs_by_memory_and_changes_no_number() {
     let column = |row: &&str| row.find(" GB").or_else(|| row.find(" MB")).map(|at| row[..at].chars().count());
     assert!(rows[..16].iter().all(|row| column(row) == column(&rows[0])), "the sizes are one column\n{text}");
     // The wrong account is said in the row, in words.
-    assert!(rows.iter().any(|row| row.contains("Flaky test hunt") && row.contains("Personal, not Company · 1.0 of 16 cores")), "{text}");
+    assert!(rows.iter().any(|row| row.contains("Flaky test hunt") && row.contains("working for 6m · Personal, not Company")), "{text}");
     // What could not be measured comes last, without a size and without a bar. It is not the smallest.
     assert!(rows[16].contains("Old spike") && rows[16].contains("nothing running") && !rows[16].contains("GB") && !rows[16].contains('╸'), "{}", rows[16]);
     // A number is the tab's name, not its place: every number means the tab it meant on the tiles.
@@ -2250,11 +2253,24 @@ fn m_lists_the_tabs_by_memory_and_changes_no_number() {
     }
     let _ = list;
     assert_eq!(goes_to(&mut view, Key::Char('7'), &board).as_deref(), Some("Api rate limits"));
-    // The cursor stays on its tab, the keys say how to get back, and m or esc leads back to the tiles.
+    // The list opens on its first row and says which key goes there: m and g reach the tab that holds the most.
+    // The keys say how to get back, and m or esc leads back to the tiles.
     let (mut view, _) = tabs_at(&board, 100, 34, &[Key::Right, Key::Char('m')]);
     let text = view.draw(&board, 100, 34).text();
-    assert!(text.lines().any(|line| line.starts_with("▌ 2 Billing webhooks")), "{text}");
+    assert!(text.lines().any(|line| line.starts_with("▌ 7 Api rate limits")), "{text}");
+    assert!(text.contains("g goes to Api rate limits"), "{text}");
     assert!(text.lines().last().is_some_and(|keys| keys.contains("m tiles")), "{text}");
+    assert_eq!(goes_to(&mut view, Key::Char('g'), &board).as_deref(), Some("Api rate limits"));
+    // While the list is open the cursor stays on its tab, wherever the row goes.
+    let (mut view, _) = tabs_at(&board, 100, 34, &[Key::Char('m'), Key::Down, Key::Down, Key::Down]);
+    let grown = with(&board, "Billing webhooks", |tile| tile.mb = 9000);
+    let text = view.draw(&grown, 100, 34).text();
+    assert!(text.lines().nth(4).is_some_and(|row| row.starts_with("▌ 2 Billing webhooks")), "{text}");
+    // Back on the tiles the cursor is on the tab that was picked in the list.
+    view.press(Key::Char('m'), &grown);
+    assert_eq!(goes_to(&mut view, Key::Char('g'), &grown).as_deref(), None, "g first waits for the tiles to be drawn");
+    let text = view.draw(&grown, 100, 34).text();
+    assert!(text.contains("Now on Billing webhooks. Press g again"), "{text}");
     for back in [Key::Char('m'), Key::Esc] {
         let (_, tiles) = tabs_at(&board, 100, 34, &[Key::Right, Key::Char('m'), back]);
         assert!(tiles.text().contains("Needs you  3") && !tiles.text().contains("Most memory first"), "{}", tiles.text());
@@ -2263,14 +2279,14 @@ fn m_lists_the_tabs_by_memory_and_changes_no_number() {
     let (mut view, _) = tabs_at(&board, 100, 34, &[Key::Char('m'), Key::PageUp, Key::PageUp, Key::PageUp, Key::PageUp, Key::Down]);
     assert_eq!(goes_to(&mut view, Key::Char('g'), &board).as_deref(), Some("Development server"));
     let (_, page) = tabs_at(&board, 100, 34, &[Key::Char('m'), Key::Enter]);
-    assert!(page.text().contains("Login page copy") && page.text().contains("esc back"), "{}", page.text());
+    assert!(page.text().contains("Api rate limits") && page.text().contains("esc back"), "{}", page.text());
     let (_, back) = tabs_at(&board, 100, 34, &[Key::Char('m'), Key::Enter, Key::Esc]);
     assert!(back.text().contains("Most memory first"), "back from a page to the list it was opened from");
     // m and g typed together: the cursor was never seen on the list, so g first says where it is.
     let (mut view, _) = tabs_at(&board, 100, 34, &[]);
     view.press(Key::Char('m'), &board);
     assert_eq!(view.press(Key::Char('g'), &board), None);
-    assert!(view.draw(&board, 100, 34).text().contains("Now on Login page copy. Press g again"));
+    assert!(view.draw(&board, 100, 34).text().contains("Now on Api rate limits. Press g again"));
 }
 
 #[test]
@@ -2279,7 +2295,7 @@ fn the_list_by_memory_fits_a_phone_and_keeps_still() {
     let (mut view, _) = tabs_at(&board, 38, 20, &[Key::Char('m')]);
     let text = view.draw(&board, 38, 20).text();
     // Name, size and one word for what the agent does. The way back and the wrong account are never left out.
-    assert!(text.contains("2.4 GB  working") && text.contains("1.2 GB  needs you"), "{text}");
+    assert!(text.contains("Api rate limits  2.4 GB  working") && text.contains("1.2 GB  needs you"), "{text}");
     assert!(text.lines().last().is_some_and(|keys| keys.contains("m tiles")), "{text}");
     assert!(text.contains("w 1 on the wrong account"), "{text}");
     assert!(text.lines().all(|line| line.chars().count() <= 38), "{text}");
@@ -2317,7 +2333,7 @@ fn a_tab_that_waits_on_the_wrong_account_says_both_in_the_list() {
     let board = board();
     let asks = with(&board, "Flaky test hunt", |tile| tile.workers[0].doing = crate::Doing::Asks);
     let wide = tabs_at(&asks, 100, 34, &[Key::Char('m')]).1.text();
-    assert!(wide.lines().any(|row| row.contains("Flaky test hunt") && row.contains("needs you · Personal, not Company")), "{wide}");
+    assert!(wide.lines().any(|row| row.contains("Flaky test hunt") && row.contains("needs you for 6m · Personal, not Company")), "{wide}");
     // Where the account's name has no room, the words still say that it waits and that the account is wrong.
     let narrow = tabs_at(&asks, 64, 34, &[Key::Char('m')]).1.text();
     assert!(narrow.lines().any(|row| row.contains("Flaky test hunt") && row.contains("needs you · wrong")), "{narrow}");
@@ -2327,6 +2343,9 @@ fn a_tab_that_waits_on_the_wrong_account_says_both_in_the_list() {
     let failed = with(&board, "Flaky test hunt", |tile| tile.workers[0].doing = crate::Doing::Failed);
     let wide = tabs_at(&failed, 100, 34, &[Key::Char('m')]).1.text();
     assert!(wide.lines().any(|row| row.contains("Flaky test hunt") && row.contains("error · Personal, not Company")), "{wide}");
+    // A tab that works on the wrong account says that it works, also without colors.
+    let plain = tabs_at(&board, 80, 24, &[Key::Char('m')]).1.text();
+    assert!(plain.lines().any(|row| row.contains("Flaky test hunt") && row.contains("working · wrong account")), "{plain}");
 }
 
 #[test]

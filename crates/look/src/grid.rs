@@ -414,28 +414,6 @@ fn header(board: &Board, width: usize, largest: Option<(&Tile, Option<usize>)>) 
 /// a thing can go. The wrong account comes before everything. `true` when the words must stand out.
 fn reason(tile: &Tile, of: u32, room: usize) -> (String, bool) {
     let astray = tile.workers.iter().find(|worker| worker.wrong()).and_then(|worker| worker.account.as_ref()).map(account);
-    let loud = astray.is_some();
-    // Somebody who waits says so in words before the account does: weight and color alone say nothing without
-    // colors. What the tab takes of the processor comes last, where there is room.
-    let waits = match tile.lead().map(|worker| worker.doing) {
-        Some(Doing::Asks) => "needs you",
-        Some(Doing::Failed) => "error",
-        _ => "",
-    };
-    if let Some((label, _)) = astray.clone() {
-        let forms = [
-            vec![waits.to_owned(), label.clone(), cores(tile.cpu, of)],
-            vec![waits.to_owned(), label.clone()],
-            if waits.is_empty() { vec![label] } else { vec![waits.to_owned(), "wrong account".to_owned()] },
-            if waits.is_empty() { vec![] } else { vec![waits.to_owned(), "wrong".to_owned()] },
-            // On the narrowest rows the line above the keys says that an account is wrong, and the row that it waits.
-            vec![waits.to_owned()],
-        ];
-        let joined = forms.into_iter().map(|form| form.into_iter().filter(|piece| !piece.is_empty()).collect::<Vec<_>>().join(" · "));
-        if let Some(fitting) = joined.into_iter().find(|text| !text.is_empty() && text.width() <= room) {
-            return (fitting, true);
-        }
-    }
     let Some(worker) = tile.lead() else {
         let what = if tile.programs == 0 { "nothing running".to_owned() } else { programs(tile.programs) };
         let long = fit(&[what, cores(tile.cpu, of)], room);
@@ -455,27 +433,38 @@ fn reason(tile: &Tile, of: u32, room: usize) -> (String, bool) {
         (Doing::Quiet, None) => ("quiet".to_owned(), "quiet"),
     };
     let idle = if tile.programs == 0 { "nothing running".to_owned() } else { cores(tile.cpu, of) };
-    let both = if idle.is_empty() { long.clone() } else { format!("{long}, {idle}") };
-    // On the wrong account, with no room for the account's name: the words still say so.
-    let short = match (loud, room >= 13) {
-        (true, true) => "wrong account",
-        (true, false) => "wrong",
-        (false, _) => short,
-    };
-    // What a tab takes of the processor tells more than since when.
-    let brief = if idle.is_empty() || loud { String::new() } else { format!("{short}, {idle}") };
     let fits = |text: &String| !text.is_empty() && text.width() <= room;
+    if let Some((label, _)) = astray {
+        // What the agent does is said in words before the account is: weight and color alone say nothing without
+        // colors. Then the account, then what the tab takes of the processor. Somebody who waits never loses
+        // that word: on the narrowest rows the line above the keys says that an account is wrong.
+        let waits = matches!(worker.doing, Doing::Asks | Doing::Failed);
+        let join = |pieces: &[&str]| pieces.iter().filter(|piece| !piece.is_empty()).copied().collect::<Vec<_>>().join(" · ");
+        let forms = [
+            join(&[&long, &label, &idle]),
+            join(&[short, &label, &idle]),
+            join(&[&long, &label]),
+            join(&[short, &label]),
+            join(&[short, "wrong account"]),
+            join(&[short, "wrong"]),
+            if waits { short.to_owned() } else { "wrong account".to_owned() },
+        ];
+        return (forms.into_iter().find(fits).unwrap_or_else(|| "wrong".to_owned()), true);
+    }
+    let both = if idle.is_empty() { long.clone() } else { format!("{long}, {idle}") };
+    // What a tab takes of the processor tells more than since when.
+    let brief = if idle.is_empty() { String::new() } else { format!("{short}, {idle}") };
     (
         if fits(&both) {
             both
         } else if fits(&brief) {
             brief
-        } else if fits(&long) && !loud {
+        } else if fits(&long) {
             long
         } else {
             short.to_owned()
         },
-        loud,
+        false,
     )
 }
 
@@ -971,11 +960,19 @@ impl Grid {
             self.fell = false;
         }
         match key {
-            // The same tabs as a list by memory, and back. The cursor stays on its tab, and every number means the
-            // tab it meant before. g waits until the cursor was seen on the other screen.
+            // The same tabs as a list by memory, and back. Every number means the tab it meant before. The list
+            // opens on its first row, the tab that holds the most: that is what was asked for, and g goes there. While
+            // the list is open the cursor stays on its tab, and it is on that tab back on the tiles. g waits until the
+            // cursor was seen on the other screen.
             Key::Char('m') | Key::Esc if self.ranked || key != Key::Esc => {
                 (self.ranked, self.painted) = (!self.ranked, None);
-                if let Some(tile) = self.picked(board).filter(|_| !self.ranked) {
+                if self.ranked {
+                    self.order.clear();
+                    if let Some(top) = self.rank(board).first().copied() {
+                        (self.spot, self.first, self.fell) = (Some(Spot::Tile(top.id)), 0, false);
+                        self.say(crate::words!(Fact, "g goes to {}", self.named(top, 10)));
+                    }
+                } else if let Some(tile) = self.picked(board) {
                     self.back(tile.id, tile.turn());
                 }
             }
@@ -1307,7 +1304,7 @@ impl Grid {
         let bars = width >= 56;
         // The sizes take the room of the longest of them, and a narrow screen gives the name all the rest.
         let sized = order.iter().filter(|tile| tile.programs > 0).map(|tile| gb(tile.mb).width()).max().unwrap_or(0);
-        let name_room = if bars { ((width - 4) / 3).clamp(16, 30) } else { width.saturating_sub(4 + 2 + sized + 2 + 9 + 1).max(8) };
+        let name_room = if bars { ((width - 4) / 3).clamp(16, 30) } else { width.saturating_sub(4 + 2 + sized + 2 + 9).max(8) };
         // The one place that says what all tabs take of the processor, in the words of the rows below.
         let measured = order.iter().any(|tile| tile.programs > 0);
         let all = order.iter().map(|tile| tile.cpu).fold(0u32, u32::saturating_add);
@@ -1333,7 +1330,8 @@ impl Grid {
             let line = if largest == Some(tile.id) { line.bold(Tone::Plain, size) } else { line.add(Tone::Plain, size) };
             let drawn = if measured && tile.mb > 0 { bar(tile.mb, longest, BAR as u64) } else { String::new() };
             let line = if bars { line.add(Tone::Plain, "  ").add(tone, drawn).pad(4 + name_room + 2 + sized + 2 + BAR) } else { line };
-            let room = width.saturating_sub(line.width() + 3);
+            // A narrow row is used to its last column: the name needs it more than a margin does.
+            let room = width.saturating_sub(line.width() + if bars { 3 } else { 2 });
             let (why, loud) = reason(tile, board.cores, room);
             let line = line.add(Tone::Plain, "  ");
             let line = if loud { line.bold(Tone::Plain, why) } else { line.add(Tone::Dim, why) }.pad(width);
