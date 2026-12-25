@@ -2086,14 +2086,18 @@ fn a_key_acts_only_on_a_screen_that_was_there_when_it_was_typed() {
                 thread::sleep(Duration::from_millis(150));
             }
             // `News::Facts` among them stands for a moment in which the screen is drawn.
+            // Keys with a time still ahead stand for "typed now, in one go": they all get the moment the first of
+            // them is sent, however late this thread gets to send the next. A time in the past is meant, and stays.
+            let mut together = None;
             for news in arrive {
                 let pause = matches!(news, News::Facts);
-                // A key with a time still ahead stands for "typed now": it gets the moment it is sent, as a real
-                // key gets the moment it is read. A time in the past is meant, and stays.
                 let news = match news {
-                    News::Key(key, at) if at > Instant::now() => News::Key(key, Instant::now()),
+                    News::Key(key, at) if at > Instant::now() => News::Key(key, *together.get_or_insert_with(Instant::now)),
                     other => other,
                 };
+                if pause {
+                    together = None;
+                }
                 send.send(news).expect("open");
                 if pause {
                     // Long enough for a drawing also when every core of the machine is busy with other tests.
@@ -2465,7 +2469,7 @@ fn the_wrong_account_is_never_given_up_for_a_figure() {
         ..busy
     };
     // (Three tiles side by side at 100 columns leave a quiet tile 20 letters beside its size, one too few for this
-    // account with or without a figure: `FINDINGS.md`, P3-50.)
+    // account with or without a figure. A known limit.)
     for (width, height) in [(38, 20), (44, 40), (80, 24), (160, 45)] {
         let text = tabs_at(&busy, width, height, &[]).1.text();
         let at = text.lines().skip(3).position(|line| line.contains("Trip planning")).expect("the tile");
