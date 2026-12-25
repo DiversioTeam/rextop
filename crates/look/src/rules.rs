@@ -1277,6 +1277,9 @@ fn a_tile_keeps_the_model_before_the_name_of_the_agent() {
     assert!(wide.contains("Company · opus-9") && !wide.contains("Claude …"), "{wide}");
     let small = tabs_at(&board, 38, 20, &[]).1.text();
     assert!(small.contains("Company · sonnet-9"), "{small}");
+    // A tab that works a processor hard says so, and still says which model does it.
+    let phone = tabs_at(&board, 44, 40, &[]).1.text();
+    assert!(phone.contains("Company · opus-9 · 1.8 cores"), "{phone}");
     // A request that came in this minute says so in a word.
     let asks = changed(&board, "Api rate limits", Some(crate::board::Doing::Asks));
     let text = tabs_at(&asks, 100, 34, &[]).1.text();

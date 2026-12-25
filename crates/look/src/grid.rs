@@ -242,7 +242,8 @@ fn tile(tile: &Tile, width: usize, tall: bool, picked: bool, number: Option<usiz
     } else {
         // A tab that works a processor hard says so before it says which model does it.
         // Where even that doesn't fit, the model is better than nothing.
-        let busy = Some(fit(&[label.clone(), worker.app.as_str().to_owned(), cpu.clone()], room)).filter(|line| tile.cpu >= 50 && line.ends_with(&cpu));
+        let which = worker.model.as_ref().unwrap_or(&worker.app).as_str().to_owned();
+        let busy = Some(fit(&[label.clone(), which, cpu.clone()], room)).filter(|line| tile.cpu >= 50 && line.ends_with(&cpu));
         let who = busy.unwrap_or_else(|| who(worker, &label, "", false, room));
         lines.push(sized(who_line(edge(), &who, &label, wrong)));
     }
