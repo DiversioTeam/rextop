@@ -47,6 +47,30 @@ pub const fn check(text: &str, limit: usize) {
 pub(crate) const BANNED: &str = "[]|<>#=*_~\\^`";
 
 /// Cuts text to a width, with `…` when something is missing.
+/// Shortens what somebody said and keeps both ends. The end of a request is often what decides: "Allow: run the
+/// migration on staging" must not lose where. The end keeps whole words, up to half the room. The start gets the
+/// rest, to the letter, so as little as possible is lost.
+pub(crate) fn both_ends(text: &str, width: usize) -> String {
+    if text.width() <= width {
+        return text.to_owned();
+    }
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let (mut tail, mut size) = (0, 0);
+    for word in words.iter().rev().take(words.len().saturating_sub(1)) {
+        if size + word.width() + 1 > width / 2 {
+            break;
+        }
+        (tail, size) = (tail + 1, size + word.width() + 1);
+    }
+    // The start with its own mark, a space, and the end.
+    let room = width.saturating_sub(size);
+    if tail == 0 || room < 4 {
+        return cut(text, width);
+    }
+    let start = words[..words.len() - tail].join(" ");
+    format!("{} {}", cut(&start, room), words[words.len() - tail..].join(" "))
+}
+
 pub(crate) fn cut(text: &str, width: usize) -> String {
     if text.width() <= width {
         return text.to_owned();
@@ -110,6 +134,27 @@ kinds! {
     Why = 24;
     /// One line of evidence or explanation.
     Fact = 76;
+    /// The name of a tab, where there is room for all of it.
+    Title = 40;
+    /// What an agent says, or where it works. Never our own words.
+    Heard = 120;
+}
+
+impl Title {
+    /// The name of a tab, from outside. Longer names are cut.
+    #[must_use]
+    pub fn fit(text: &str) -> Self {
+        let name = Self::checked(text);
+        if name.0.is_empty() { Self("No name".to_owned()) } else { name }
+    }
+}
+
+impl Heard {
+    /// Text from outside, without anything that could draw. Can be empty.
+    #[must_use]
+    pub fn fit(text: &str) -> Self {
+        Self::checked(text)
+    }
 }
 
 impl Name {

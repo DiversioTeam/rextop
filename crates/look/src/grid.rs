@@ -1,0 +1,766 @@
+//! The tabs as tiles: where each one goes, what it says, and what the keys do. Nothing here can stop or close a tab.
+
+use unicode_width::UnicodeWidthStr;
+
+use crate::board::{Account, Board, Doing, Tile, Turn, Worker};
+use crate::facts::{Health, Id};
+use crate::keys::{Ask, Key};
+use crate::paint::{Ground, Line, Picture, Tone};
+use crate::screens::{Hint, about, health, hints, of_total, size, span, wrap};
+use crate::words::{Fact, both_ends, cut};
+
+/// Below this a tile is the whole width and three lines.
+const NARROW: usize = 60;
+/// A tile is never narrower, so a name and a time fit on its first line.
+const NARROWEST: usize = 30;
+/// Wide enough for a sentence.
+const ROOMY: usize = 40;
+/// And never wider, so the eye finds the time beside the name.
+const WIDEST: usize = 46;
+/// Between two tiles.
+const GUTTER: usize = 2;
+/// Never more than six.
+const TILE_KEYS: [Hint; 4] = [("arrows", "move"), ("enter", "details"), ("g", "show in Rex"), ("q", "quit")];
+/// Where the four don't fit. How to move is the one a person finds out alone.
+const NARROW_KEYS: [Hint; 3] = [("enter", "details"), ("g", "show tab"), ("q", "quit")];
+/// On the name of a group that opens and closes.
+const FOLD_KEYS: [Hint; 3] = [("arrows", "move"), ("enter", "open or close"), ("q", "quit")];
+const _: () = assert!(TILE_KEYS.len() <= 6, "six keys on a first screen");
+const OPEN_KEYS: [Hint; 2] = [("esc", "back"), ("g", "show in Rex")];
+
+const fn name_and_tone(turn: Turn) -> (&'static str, Tone) {
+    match turn {
+        Turn::NeedsYou => ("Needs you", Tone::Unsure),
+        Turn::Finished => ("Finished", Tone::Done),
+        Turn::Working => ("Working", Tone::Used),
+        Turn::Quiet => ("Quiet", Tone::Dim),
+        Turn::Other => ("Other tabs", Tone::Dim),
+    }
+}
+
+/// The agent and what it runs, as short as it can be said.
+fn agent(worker: &Worker, effort: bool) -> String {
+    let effort = worker.effort.as_ref().filter(|_| effort);
+    [Some(&worker.app), worker.model.as_ref(), effort].into_iter().flatten().map(|word| word.as_str()).collect::<Vec<_>>().join(" ")
+}
+
+/// The account, and whether it is the one the owner expects. `true` when it is not.
+fn account(account: &Account) -> (String, bool) {
+    match &account.set_up_as {
+        Some(set_up) => (format!("{}, not {}", account.label.as_str(), set_up.as_str()), true),
+        None if account.checked => (account.label.as_str().to_owned(), false),
+        None => (format!("{}, not checked", account.label.as_str()), false),
+    }
+}
+
+/// The last part of a folder, which is what the owner calls it.
+fn folder(worker: &Worker) -> Option<String> {
+    worker.folder.as_str().trim_end_matches('/').rsplit('/').next().filter(|name| !name.is_empty()).map(str::to_owned)
+}
+
+fn programs(count: u32) -> String {
+    if count == 1 { "1 program".to_owned() } else { format!("{count} programs") }
+}
+
+fn helpers(count: u32) -> String {
+    if count == 1 { "1 helper works".to_owned() } else { format!("{count} helpers work") }
+}
+
+/// As many of the pieces as fit, most important first. The first one is cut when even it doesn't fit.
+fn fit(pieces: &[String], width: usize) -> String {
+    let mut line = String::new();
+    for piece in pieces.iter().filter(|piece| !piece.is_empty()) {
+        if line.is_empty() {
+            line = cut(piece, width);
+        } else if line.width() + 3 + piece.width() <= width {
+            line = line + " · " + piece;
+        } else {
+            break;
+        }
+    }
+    line
+}
+
+/// How much of the processor, in words a person uses. Never a percent over a hundred.
+fn cores(cpu: u32) -> String {
+    match cpu {
+        0 => String::new(),
+        1..100 => format!("{cpu}% of a core"),
+        _ => format!("{}.{} cores", (cpu + 5) / 100, (cpu + 5) % 100 / 10),
+    }
+}
+
+/// What stands where the agent said nothing. Quieter than real words, except for an error.
+fn silent(doing: Doing) -> (&'static str, bool) {
+    match doing {
+        Doing::Failed => ("Stopped on an error", true),
+        Doing::Asks => ("Waiting for your answer", false),
+        Doing::Finished => ("No summary", false),
+        Doing::Working => ("No word yet", false),
+        Doing::Quiet => ("Quiet", false),
+    }
+}
+
+/// One tile. A shade and an edge, never a line around it.
+fn tile(tile: &Tile, width: usize, tall: bool, picked: bool) -> Vec<Line> {
+    let (turn, inner) = (tile.turn(), width - 3);
+    let (_, tone) = name_and_tone(turn);
+    let ground = if picked { Ground::Picked } else { Ground::Tile };
+    // The tile with the cursor has a full edge: its weight shows where the cursor is before its shade does.
+    let edge = || Line::default().add(tone, if picked { "█ " } else { "▌ " });
+    let lead = tile.lead();
+    let minutes = lead.and_then(|worker| worker.minutes);
+    let age = minutes.map_or_else(String::new, span);
+    // A tile without a line for the other agents still says that there are some.
+    let many = if tile.workers.len() > 1 && !tall { format!(" · {} agents", tile.workers.len()) } else { String::new() };
+    let name = cut(tile.name.as_str(), inner - many.width() - if age.is_empty() { 0 } else { age.width() + 2 });
+    let first = if picked { edge().bold(Tone::Plain, name) } else { edge().add(Tone::Plain, name) }.add(Tone::Dim, many);
+    // How long somebody has waited for the owner is the point of that tile. Elsewhere a time is a detail.
+    let age = match (turn, minutes) {
+        (Turn::NeedsYou, Some(60..)) => Line::default().bold(Tone::Plain, age),
+        (Turn::NeedsYou, _) => Line::default().add(Tone::Plain, age),
+        _ => Line::default().add(Tone::Dim, age),
+    };
+    let first = first.spread(age.add(Tone::Plain, " "), width).pad(width);
+    // Without colors there is no shade, so the whole first line shows where the cursor is.
+    let mut lines = vec![if picked { first.under_cursor_after_edge() } else { first }];
+    // A tab where nothing runs has no size. Nothing found is not the same as 0 MB.
+    let size = if tile.programs == 0 { String::new() } else { size(tile.mb) };
+    // The size stands at the end of the last line on every tile, so the sizes are a column to compare. Everything
+    // else on that line gives way before it does.
+    let room = inner - if size.is_empty() { 0 } else { size.width() + 2 };
+    let sized = |left: Line| left.spread(Line::default().add(Tone::Dim, size.clone()).add(Tone::Plain, " "), width);
+    let Some(worker) = lead else {
+        let what = if tile.programs == 0 { "Nothing running".to_owned() } else { programs(tile.programs) };
+        lines.push(sized(edge().add(Tone::Dim, cut(&what, room))));
+        return lines.into_iter().map(|line| line.pad(width).on(ground)).collect();
+    };
+    // An agent on the wrong account is the one to name, also when another agent leads the tab.
+    let astray = tile.workers.iter().find(|one| one.wrong()).filter(|one| !worker.wrong() && !std::ptr::eq(*one, worker));
+    let (label, wrong) = match astray {
+        Some(other) => (format!("{} on {}", other.app.as_str(), other.account.as_ref().map(account).unwrap_or_default().0), true),
+        None => worker.account.as_ref().map(account).unwrap_or_default(),
+    };
+    let others = match &tile.workers[1..] {
+        [] => String::new(),
+        [one] => format!("and {}", one.app.as_str()),
+        more => format!("and {} more agents", more.len()),
+    };
+    if matches!(turn, Turn::Quiet) {
+        // An agent that rests gets one line. Its account still matters: it holds that plan's window.
+        let nothing = if tile.programs == 0 { "nothing running" } else { "" };
+        let who = who(worker, &label, nothing, false, room);
+        lines.push(sized(who_line(edge(), &who, &label, wrong)));
+        return lines.into_iter().map(|line| line.pad(width).on(ground)).collect();
+    }
+    // The name of the group already says what the agent is doing, so its own words get the line.
+    let says = worker.says.as_str();
+    let (word, loud) = silent(worker.doing);
+    lines.push(match (says.is_empty(), loud) {
+        (false, true) => edge().bold(tone, word).add(Tone::Plain, format!("  {}", both_ends(says, inner.saturating_sub(word.width() + 2)))),
+        (false, false) => edge().add(Tone::Plain, both_ends(says, inner)),
+        (true, true) => edge().bold(tone, word),
+        (true, false) => edge().add(Tone::Dim, word),
+    });
+    let (cpu, place) = (cores(tile.cpu), folder(worker).unwrap_or_default());
+    let helping = if worker.helpers > 0 { helpers(worker.helpers) } else { String::new() };
+    let long = !says.is_empty() && !loud && says.width() > inner;
+    if tall && turn == Turn::NeedsYou && long {
+        // A question that doesn't fit gets the line of the folder: what is asked matters more than where.
+        let mut parts = wrap(says, inner).into_iter();
+        let (first, rest) = (parts.next().unwrap_or_default(), parts.collect::<Vec<_>>().join(" "));
+        lines.pop();
+        lines.push(edge().add(Tone::Plain, first));
+        lines.push(edge().add(Tone::Plain, both_ends(&rest, inner)));
+        let who = who(worker, &label, "", false, room);
+        lines.push(sized(who_line(edge(), &who, &label, wrong)));
+    } else if tall && wrong {
+        // The wrong account gets a line of its own.
+        lines.push(edge().bold(Tone::Plain, cut(&label, inner)));
+        lines.push(sized(edge().add(Tone::Dim, fit(&[agent(worker, true), place, cpu], room))));
+    } else if tall {
+        let who = who(worker, &label, &others, true, inner);
+        lines.push(who_line(edge(), &who, &label, wrong));
+        lines.push(sized(edge().add(Tone::Dim, fit(&[place, cpu, helping], room))));
+    } else {
+        // A tab that works a processor hard says so before it says which model does it.
+        // Where even that doesn't fit, the model is better than nothing.
+        let busy = Some(fit(&[label.clone(), worker.app.as_str().to_owned(), cpu.clone()], room)).filter(|line| tile.cpu >= 50 && line.ends_with(&cpu));
+        let who = busy.unwrap_or_else(|| who(worker, &label, "", false, room));
+        lines.push(sized(who_line(edge(), &who, &label, wrong)));
+    }
+    lines.into_iter().map(|line| line.pad(width).on(ground)).collect()
+}
+
+/// The account, the agent and one more thing, as much as fits. The account and the name of the agent come before its
+/// model, and the model before how hard it thinks.
+fn who(worker: &Worker, label: &str, last: &str, effort: bool, width: usize) -> String {
+    // A model left out for room leaves a mark, so it never reads as a model that isn't known.
+    let short = if worker.model.is_some() { format!("{} …", worker.app.as_str()) } else { String::new() };
+    let forms = [agent(worker, effort), agent(worker, false), short, worker.app.as_str().to_owned()];
+    let room = if label.is_empty() { width } else { width.saturating_sub(label.width() + 3) };
+    let form = forms.into_iter().find(|form| !form.is_empty() && form.width() <= room).unwrap_or_default();
+    fit(&[label.to_owned(), form, last.to_owned()], width)
+}
+
+/// The account and the agent. An account that is not the expected one stands out, in words and in weight.
+fn who_line(edge: Line, who: &str, label: &str, wrong: bool) -> Line {
+    match who.strip_prefix(label).filter(|_| wrong && !label.is_empty()) {
+        Some(rest) => edge.bold(Tone::Plain, label).add(Tone::Dim, rest),
+        None => edge.add(Tone::Dim, who),
+    }
+}
+
+/// What is off the screen in one direction. An agent on the wrong account is named first: it is the one not to miss.
+/// Where it doesn't all fit, the end goes first: that is where the least urgent is.
+fn further(arrow: &str, counts: [usize; 5], astray: usize, width: usize) -> String {
+    let words = ["need you", "finished", "working", "quiet", "other"];
+    let groups: Vec<(usize, &str)> = counts.into_iter().zip(words).filter(|(count, _)| *count > 0).collect();
+    let total: usize = counts.iter().sum();
+    let wrong = if astray > 0 { format!("{astray} on the wrong account") } else { String::new() };
+    let mut kept = groups.len();
+    loop {
+        let mut named: Vec<String> = groups[..kept].iter().map(|(count, word)| format!("{count} {word}")).collect();
+        let said: usize = groups[..kept].iter().map(|(count, _)| count).sum();
+        // With no group named, those on the wrong account were said already and are not counted again.
+        let rest = total - said - if kept == 0 { astray.min(total) } else { 0 };
+        if kept < groups.len() && rest > 0 {
+            named.push(format!("{rest} more"));
+        }
+        // The groups after the dot add up to everything hidden. The wrong account is among them, not on top.
+        let text = match (wrong.is_empty(), named.is_empty(), kept) {
+            (true, true, _) => String::new(),
+            (true, false, _) => format!("  {arrow} {}", named.join(", ")),
+            (false, true, _) => format!("  {arrow} {wrong}"),
+            (false, false, 0) => format!("  {arrow} {wrong}, {}", named.join(", ")),
+            (false, false, _) => format!("  {arrow} {wrong} · {}", named.join(", ")),
+        };
+        if text.width() <= width || kept == 0 {
+            return cut(&text, width);
+        }
+        // Somebody who waits is said before an account is: that one has waited longest for the owner.
+        if kept == 1 && astray > 0 && counts[0] > 0 {
+            let rest = total - counts[0];
+            let more = if rest > 0 { format!(", {rest} more") } else { String::new() };
+            return cut(&format!("  {arrow} {} need you{more}", counts[0]), width);
+        }
+        kept -= 1;
+    }
+}
+
+/// What the cursor is on. A tab, not a place, so a refresh can't swap it for another.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Spot {
+    Tile(Id),
+    /// The heading of a group that opens and closes.
+    Fold(Turn),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Page {
+    Tiles,
+    /// The page of this tab. Kept by its tab and not by the cursor, which moves when groups close.
+    Open(Id),
+}
+
+/// One row of the screen's lattice.
+#[derive(Clone, Debug)]
+enum Band<'a> {
+    Heading { turn: Turn, count: usize, open: Option<bool> },
+    Tiles { turn: Turn, tiles: Vec<&'a Tile> },
+}
+
+impl Band<'_> {
+    fn spots(&self) -> Vec<Spot> {
+        match self {
+            Self::Heading { turn, open: Some(_), .. } => vec![Spot::Fold(*turn)],
+            Self::Heading { .. } => vec![],
+            Self::Tiles { tiles, .. } => tiles.iter().map(|tile| Spot::Tile(tile.id)).collect(),
+        }
+    }
+}
+
+/// How the tiles are laid out at one size.
+struct Plan<'a> {
+    bands: Vec<Band<'a>>,
+    /// How wide a tile is in the groups with news, and in those without.
+    tile: [usize; 2],
+    tall: bool,
+}
+
+impl Plan<'_> {
+    fn height(&self, band: &Band) -> usize {
+        match band {
+            Band::Heading { .. } => 1,
+            Band::Tiles { turn: Turn::Quiet | Turn::Other, .. } => 2,
+            Band::Tiles { .. } if self.tall => 4,
+            Band::Tiles { .. } => 3,
+        }
+    }
+
+    /// Empty lines above a band. Space separates.
+    fn above(&self, at: usize) -> usize {
+        match (at.checked_sub(1).map(|before| &self.bands[before]), &self.bands[at]) {
+            (None, _) | (Some(Band::Heading { .. }), Band::Tiles { .. }) | (Some(Band::Heading { open: Some(false), .. }), Band::Heading { .. }) => 0,
+            _ => 1,
+        }
+    }
+
+    /// The lines from one band to the end of another, with the name of the group on top.
+    fn lines(&self, from: usize, to: usize) -> usize {
+        let named = usize::from(matches!(self.bands[from], Band::Tiles { .. }));
+        named + (from..=to).map(|at| self.height(&self.bands[at]) + if at == from { 0 } else { self.above(at) }).sum::<usize>()
+    }
+
+    fn spots(&self) -> Vec<Vec<Spot>> {
+        self.bands.iter().map(Band::spots).filter(|spots| !spots.is_empty()).collect()
+    }
+
+    const fn width(&self, turn: Turn) -> usize {
+        self.tile[if fold(turn).is_some() { 1 } else { 0 }]
+    }
+}
+
+/// Where the owner is among the tabs.
+#[derive(Clone, Debug)]
+pub struct Grid {
+    page: Page,
+    spot: Option<Spot>,
+    /// The first band on screen.
+    top: usize,
+    scroll: usize,
+    /// What the owner opened or closed. Until then, the groups without news are open when there is room.
+    folds: [Option<bool>; 2],
+    note: Option<Fact>,
+    /// The size it was last drawn at. The keys move over what is on screen.
+    size: (usize, usize),
+}
+
+impl Default for Grid {
+    fn default() -> Self {
+        Self { page: Page::Tiles, spot: None, top: 0, scroll: 0, folds: [None; 2], note: None, size: (80, 24) }
+    }
+}
+
+const fn fold(turn: Turn) -> Option<usize> {
+    match turn {
+        Turn::Quiet => Some(0),
+        Turn::Other => Some(1),
+        _ => None,
+    }
+}
+
+impl Grid {
+    fn plan<'a>(&self, board: &'a Board, width: usize, room: usize) -> Plan<'a> {
+        let inner = width - 4;
+        let wide = |columns: usize| ((inner - GUTTER * (columns - 1)) / columns).min(WIDEST);
+        let packed = ((inner + GUTTER) / (NARROWEST + GUTTER)).clamp(1, 6);
+        // What agents say needs room. Where three roomy tiles fit side by side, the groups with news get those.
+        let roomy = (inner + GUTTER) / (ROOMY + GUTTER);
+        let news = if roomy >= 3 { roomy.min(6) } else { packed.min(3) };
+        let build = |open: [bool; 2], tall: bool, columns: usize| {
+            let mut bands = vec![];
+            for turn in Turn::ALL {
+                let tiles: Vec<&Tile> = board.of(turn).collect();
+                if tiles.is_empty() {
+                    continue;
+                }
+                let open = fold(turn).map(|at| open[at]);
+                bands.push(Band::Heading { turn, count: tiles.len(), open });
+                if open != Some(false) {
+                    let across = if fold(turn).is_some() { columns } else { news };
+                    bands.extend(tiles.chunks(across).map(|row| Band::Tiles { turn, tiles: row.to_vec() }));
+                }
+            }
+            Plan { bands, tile: [wide(news), wide(columns)], tall }
+        };
+        let fits = |plan: &Plan| plan.bands.is_empty() || plan.lines(0, plan.bands.len() - 1) <= room;
+        // With nothing else to show, the agents that rest are what the owner came for.
+        let nothing_new = Turn::ALL[..3].iter().all(|turn| board.of(*turn).next().is_none());
+        // The group the cursor is in never closes by itself: the cursor would have to jump to another tab.
+        let held = match self.spot {
+            Some(Spot::Tile(id)) => board.tile(id).and_then(|tile| fold(tile.turn())),
+            _ => None,
+        };
+        let wish = |open: [bool; 2]| [0, 1].map(|at| self.folds[at].unwrap_or(open[at] || held == Some(at)));
+        // A tile has a line for where the agent works and what it uses, while everything with news still fits.
+        let tall = fits(&build([false, false], true, packed));
+        // One lattice for the whole screen while that fits. Only when rows run out are the groups without news packed.
+        let even = build(wish([true, true]), tall, news);
+        if fits(&even) {
+            return even;
+        }
+        let all = build(wish([true, true]), tall, packed);
+        if fits(&all) {
+            return all;
+        }
+        let some = build(wish([true, false]), tall, packed);
+        if fits(&some) || nothing_new { some } else { build(wish([false, false]), tall, packed) }
+    }
+
+    /// Keeps the cursor on its tab, or on the first one before any key.
+    fn sync(&mut self, plan: &Plan) -> Vec<Vec<Spot>> {
+        let rows = plan.spots();
+        let all: Vec<Spot> = rows.iter().flatten().copied().collect();
+        let gone = self.spot.is_some_and(|spot| !all.contains(&spot));
+        // A group that closed takes the cursor to its name.
+        if let (true, Some(Spot::Tile(_))) = (gone, self.spot) {
+            self.spot = None;
+        }
+        if self.spot.is_none() || gone {
+            self.spot = all.first().copied();
+        }
+        rows
+    }
+
+    fn picked<'a>(&self, board: &'a Board) -> Option<&'a Tile> {
+        match self.spot {
+            Some(Spot::Tile(id)) => board.tile(id),
+            _ => None,
+        }
+    }
+
+    /// Back from a tab's page to the tiles, with the cursor on that tab. Its group opens if it closed meanwhile.
+    fn back(&mut self, id: Id, turn: Turn) {
+        (self.page, self.scroll, self.spot) = (Page::Tiles, 0, Some(Spot::Tile(id)));
+        if let Some(at) = fold(turn) {
+            self.folds[at] = Some(true);
+        }
+    }
+
+    /// The tab whose page was open is gone.
+    fn left(&mut self) {
+        (self.page, self.scroll) = (Page::Tiles, 0);
+        self.say(crate::words!(Fact, "That tab is gone"));
+    }
+
+    /// Shows one line of feedback until the next key.
+    pub(crate) fn say(&mut self, note: Fact) {
+        self.note = Some(note);
+    }
+
+    fn step(&mut self, rows: &[Vec<Spot>], key: Key) {
+        let all: Vec<Spot> = rows.iter().flatten().copied().collect();
+        let Some(here) = self.spot.and_then(|spot| all.iter().position(|one| *one == spot)) else { return };
+        let row = rows.iter().position(|row| self.spot.is_some_and(|spot| row.contains(&spot))).unwrap_or(0);
+        let column = rows[row].iter().position(|one| Some(*one) == self.spot).unwrap_or(0);
+        let in_row = |row: usize| rows[row][column.min(rows[row].len() - 1)];
+        self.spot = Some(match key {
+            Key::Left => all[here.saturating_sub(1)],
+            Key::Right => all[(here + 1).min(all.len() - 1)],
+            Key::Up => in_row(row.saturating_sub(1)),
+            Key::Down => in_row((row + 1).min(rows.len() - 1)),
+            Key::PageUp => in_row(row.saturating_sub(3)),
+            Key::PageDown => in_row((row + 3).min(rows.len() - 1)),
+            _ => all[here],
+        });
+    }
+
+    /// Handles a key.
+    pub fn press(&mut self, key: Key, board: &Board) -> Option<Ask> {
+        self.note = None;
+        if key == Key::Char('q') {
+            return Some(Ask::Quit);
+        }
+        if let Page::Open(id) = self.page {
+            // A key meant for a tab that just closed must not reach the one that takes its place.
+            let Some(one) = board.tile(id) else {
+                self.left();
+                return None;
+            };
+            match key {
+                Key::Char('g') => return Some(Ask::ShowTab(id)),
+                Key::Esc => self.back(id, one.turn()),
+                Key::Up => self.scroll = self.scroll.saturating_sub(1),
+                Key::Down => self.scroll += 1,
+                Key::PageUp => self.scroll = self.scroll.saturating_sub(10),
+                Key::PageDown => self.scroll += 10,
+                _ => {}
+            }
+            return None;
+        }
+        let (width, height) = self.size;
+        let plan = self.plan(board, width, height - 6);
+        let rows = self.sync(&plan);
+        match key {
+            Key::Esc => {}
+            Key::Next => return Some(Ask::NextMachine),
+            Key::Previous => return Some(Ask::PreviousMachine),
+            _ if rows.is_empty() => self.say(crate::words!(Fact, "There is nothing to choose")),
+            Key::Enter => match self.spot {
+                Some(Spot::Tile(id)) => self.page = Page::Open(id),
+                Some(Spot::Fold(turn)) => {
+                    let open = plan.bands.iter().any(|band| matches!(band, Band::Heading { turn: one, open: Some(true), .. } if *one == turn));
+                    if let Some(at) = fold(turn) {
+                        self.folds[at] = Some(!open);
+                    }
+                }
+                None => {}
+            },
+            Key::Char('g') => match self.picked(board) {
+                Some(tile) => return Some(Ask::ShowTab(tile.id)),
+                None => self.say(crate::words!(Fact, "Pick a tab first")),
+            },
+            _ => self.step(&rows, key),
+        }
+        None
+    }
+
+    /// The name of a group. With `shown`, it says how many of its tabs are on screen.
+    fn heading(band: &Band, picked: bool, width: usize, shown: Option<usize>, held: u64, astray: usize) -> Line {
+        let Band::Heading { turn, count, open } = band else { return Line::default() };
+        let count = shown.map_or_else(|| count.to_string(), |shown| format!("{shown} of {count}"));
+        let (name, tone) = name_and_tone(*turn);
+        let mark = match open {
+            Some(true) => "  ▾",
+            Some(false) => "  ▸",
+            None => "",
+        };
+        // A group that opens and closes says what it holds, open or not: that is what a person low on memory looks for.
+        let held = if open.is_some() && held > 0 { format!(" · {}", size(held)) } else { String::new() };
+        // A closed group hides its tabs, but never that one of them is on the wrong account.
+        let wrong = if *open == Some(false) && astray > 0 { format!(" · {astray} on the wrong account") } else { String::new() };
+        let start = Line::default().add(tone, if picked { "▌ " } else { "  " }).bold(tone, name).add(Tone::Dim, format!("  {count}"));
+        // Where both don't fit, the account matters more than the memory.
+        let held = if start.width() + held.width() + wrong.width() + mark.width() <= width { held } else { String::new() };
+        let line = start.add(Tone::Dim, held).bold(Tone::Plain, wrong).add(Tone::Dim, mark).pad(width);
+        if picked { line.under_cursor_after_edge() } else { line }
+    }
+
+    fn tiles(&mut self, board: &Board, width: usize, height: usize) -> Vec<Line> {
+        let (tone, state) = health(board.memory.health(), &about(board.memory.free_mb));
+        let known = !matches!(board.memory.health(), Health::LastSeen(_));
+        let name = cut(board.name.as_str(), width - 7 - state.width());
+        let line = Line::default().bold(Tone::Plain, format!("  {name}")).add(tone, "  ● ").bold(tone, state.as_str());
+        let mut out = vec![Line::default(), if known && width >= NARROW { line.add(Tone::Dim, of_total(board.memory, &state)) } else { line }, Line::default()];
+        let room = height - 6;
+        let empty = match &board.tiles {
+            None => Some("Rex isn't answering. Can't tell which tabs are open."),
+            Some(tiles) if tiles.is_empty() => Some("No tabs are open in Rex."),
+            Some(_) => None,
+        };
+        if let Some(text) = empty {
+            out.extend(wrap(text, (width - 4).min(60)).into_iter().map(|text| Line::default().add(Tone::Plain, format!("  {text}"))));
+            out.resize_with(height - 2, Line::default);
+            out.extend([self.status(width), hints(&TILE_KEYS[3..], width)]);
+            return out;
+        }
+        let plan = self.plan(board, width, room);
+        self.sync(&plan);
+        let here = plan.bands.iter().position(|band| self.spot.is_some_and(|spot| band.spots().contains(&spot))).unwrap_or(0);
+        let last = plan.bands.len() - 1;
+        // The first row of a group comes with its name.
+        let named = if here > 0 && matches!(plan.bands[here - 1], Band::Heading { .. }) { here - 1 } else { here };
+        self.top = self.top.min(named);
+        while plan.lines(self.top, here) > room && self.top < here {
+            self.top += 1;
+        }
+        while self.top > 0 && plan.lines(self.top - 1, last) <= room {
+            self.top -= 1;
+        }
+        let mut body = vec![];
+        // Where the name of each group is, to say afterwards how many of its tabs are on screen.
+        let mut named: [Option<(usize, Band, bool)>; 5] = [const { None }; 5];
+        let mut shown = [0; 5];
+        if let Band::Tiles { turn, .. } = &plan.bands[self.top] {
+            // No row is ever without the name of its group.
+            let count = board.of(*turn).count();
+            named[*turn as usize] = Some((body.len(), Band::Heading { turn: *turn, count, open: fold(*turn).map(|_| true) }, false));
+            body.push(Line::default());
+        }
+        let (mut hidden, mut full, mut astray) = ([0; 5], false, 0);
+        // What was scrolled away upwards. Somebody waiting there must not be forgotten.
+        let (mut above, mut astray_above) = ([0; 5], 0);
+        for band in &plan.bands[..self.top] {
+            if let Band::Tiles { turn, tiles } = band {
+                above[*turn as usize] += tiles.len();
+                astray_above += tiles.iter().filter(|tile| tile.wrong()).count();
+            }
+        }
+        for (at, band) in plan.bands.iter().enumerate().skip(self.top) {
+            let start = body.len() + if at == self.top { 0 } else { plan.above(at) };
+            // The name of a group never stands alone: it needs room for its first row too.
+            let with = match (band, plan.bands.get(at + 1)) {
+                (Band::Heading { .. }, Some(next @ Band::Tiles { .. })) => 1 + plan.height(next),
+                _ => plan.height(band),
+            };
+            full |= start + with > room;
+            if full {
+                match band {
+                    Band::Heading { turn, count, open: Some(false) } => {
+                        hidden[*turn as usize] += count;
+                        astray += board.of(*turn).filter(|tile| tile.wrong()).count();
+                    }
+                    Band::Heading { .. } => {}
+                    Band::Tiles { turn, tiles } => {
+                        hidden[*turn as usize] += tiles.len();
+                        astray += tiles.iter().filter(|tile| tile.wrong()).count();
+                    }
+                }
+                continue;
+            }
+            body.resize_with(start, Line::default);
+            match band {
+                Band::Heading { turn, .. } => {
+                    named[*turn as usize] = Some((body.len(), band.clone(), self.spot == Some(Spot::Fold(*turn))));
+                    body.push(Line::default());
+                }
+                Band::Tiles { tiles, turn } => {
+                    shown[*turn as usize] += tiles.len();
+                    let drawn: Vec<Vec<Line>> =
+                        tiles.iter().map(|one| tile(one, plan.width(*turn), plan.tall, self.spot == Some(Spot::Tile(one.id)))).collect();
+                    for row in 0..plan.height(band) {
+                        let mut line = Line::default().add(Tone::Plain, "  ");
+                        for (n, one) in drawn.iter().enumerate() {
+                            line = line.add(Tone::Plain, if n == 0 { "" } else { "  " }).join(one[row].clone());
+                        }
+                        body.push(line);
+                    }
+                }
+            }
+        }
+        for (turn, name) in named.into_iter().enumerate() {
+            let Some((line, band, picked)) = name else { continue };
+            // "2 of 3" only where some are on screen and some are not. A closed group shows none, and says so by its mark.
+            let part = Some(shown[turn]).filter(|shown| *shown > 0 && hidden[turn] + above[turn] > 0);
+            let held = board.of(Turn::ALL[turn]).map(|tile| tile.mb).sum();
+            let astray = board.of(Turn::ALL[turn]).filter(|tile| tile.wrong()).count();
+            body[line] = Self::heading(&band, picked, width, part, held, astray);
+        }
+        body.resize_with(room, Line::default);
+        let up = further("↑", above, astray_above, width);
+        if !up.is_empty() {
+            // On the empty line under the machine. Those who wait are amber here too.
+            out[2] = if above[0] > 0 { Line::default().bold(Tone::Unsure, up) } else { Line::default().add(Tone::Dim, up) };
+        }
+        out.extend(body);
+        let text = further("↓", hidden, astray, width);
+        // An empty line under the tiles, so this never reads as the caption of the last one.
+        out.push(Line::default());
+        let further = Line::default().add(Tone::Dim, text);
+        let keys: &[Hint] = match self.spot {
+            Some(Spot::Fold(_)) if width >= 56 => &FOLD_KEYS,
+            Some(Spot::Fold(_)) => &FOLD_KEYS[1..],
+            _ if width >= 56 => &TILE_KEYS,
+            _ => &NARROW_KEYS,
+        };
+        out.extend([if self.note.is_some() { self.status(width) } else { further }, hints(keys, width)]);
+        out
+    }
+
+    fn status(&self, width: usize) -> Line {
+        self.note.as_ref().map_or_else(Line::default, |note| Line::default().add(Tone::Plain, format!("  {}", cut(note.as_str(), width - 4))))
+    }
+
+    /// Everything about one tab.
+    fn open(&mut self, board: &Board, one: &Tile, width: usize, height: usize) -> Vec<Line> {
+        let inner = (width - 4).min(76);
+        let (turn_name, tone) = name_and_tone(one.turn());
+        let name = cut(board.name.as_str(), 12);
+        let title = cut(one.name.as_str(), width.saturating_sub(8 + name.width() + turn_name.width()));
+        let mut out = vec![
+            Line::default(),
+            Line::default().add(Tone::Dim, format!("  {name}  ")).bold(Tone::Plain, title).add(Tone::Plain, "  ").bold(tone, turn_name),
+            Line::default(),
+        ];
+        // A page is where questions end, so nothing on it is cut: long values go on.
+        let rows = |title: &str, text: String, bold: bool| -> Vec<Line> {
+            let lines = wrap(&text, inner - 11).into_iter().enumerate();
+            lines
+                .map(|(n, text)| {
+                    let line = Line::default().add(Tone::Dim, format!("{:11}", if n == 0 { title } else { "" }));
+                    if bold { line.bold(Tone::Plain, text) } else { line.add(Tone::Plain, text) }
+                })
+                .collect()
+        };
+        let mut body = vec![];
+        for worker in &one.workers {
+            let (app, time) = (worker.app.as_str(), worker.minutes.map(span));
+            let (_, tone) = name_and_tone(worker.doing.turn());
+            // A time Rex didn't give is left out. It is not known, which is not the same as none.
+            let doing = match (worker.doing, time) {
+                (Doing::Asks, Some(time)) => format!("{app} has needed you for {time}"),
+                (Doing::Asks, None) => format!("{app} needs you"),
+                (Doing::Failed, Some(time)) => format!("{app} stopped on an error {time} ago"),
+                (Doing::Failed, None) => format!("{app} stopped on an error"),
+                (Doing::Finished, Some(time)) => format!("{app} finished {time} ago"),
+                (Doing::Finished, None) => format!("{app} finished"),
+                (Doing::Working, Some(time)) => format!("{app} has worked for {time}"),
+                (Doing::Working, None) => format!("{app} is working"),
+                (Doing::Quiet, Some(time)) => format!("{app} has been quiet for {time}"),
+                (Doing::Quiet, None) => format!("{app} is quiet"),
+            };
+            body.push(Line::default().bold(tone, doing));
+            if !worker.says.as_str().is_empty() {
+                body.extend(wrap(worker.says.as_str(), inner).into_iter().map(|text| Line::default().add(Tone::Plain, text)));
+            }
+            body.push(Line::default());
+            if let Some(account) = &worker.account {
+                match &account.set_up_as {
+                    Some(set_up) => {
+                        body.extend(rows("Account", account.label.as_str().to_owned(), true));
+                        body.extend(rows("Expected", format!("{}, the account this folder was set up for", set_up.as_str()), true));
+                    }
+                    None if account.checked => body.extend(rows("Account", account.label.as_str().to_owned(), false)),
+                    None => body.extend(rows("Account", format!("{}, by its folder. The sign-in could not be read", account.label.as_str()), false)),
+                }
+            }
+            if let Some(model) = &worker.model {
+                body.extend(rows("Model", model.as_str().to_owned(), false));
+            }
+            if let Some(effort) = &worker.effort {
+                body.extend(rows("Effort", effort.as_str().to_owned(), false));
+            }
+            if !worker.folder.as_str().is_empty() {
+                body.extend(rows("Folder", worker.folder.as_str().to_owned(), false));
+            }
+            if worker.helpers > 0 {
+                body.extend(rows("Helpers", helpers(worker.helpers), false));
+            }
+            body.push(Line::default());
+        }
+        if one.workers.len() > 1 {
+            // With several agents, what follows is the tab's and not the last agent's.
+            body.push(Line::default().bold(Tone::Plain, "The whole tab"));
+        }
+        if one.programs == 0 {
+            body.extend(rows("Memory", "Nothing is running in this tab".to_owned(), false));
+        } else {
+            body.extend(rows("Memory", format!("{} in {}", size(one.mb), programs(one.programs)), false));
+            if one.cpu > 0 {
+                body.extend(rows("Processor", cores(one.cpu), false));
+            }
+        }
+        let room = height - out.len() - 2;
+        self.scroll = self.scroll.min(body.len().saturating_sub(room));
+        let hidden = body.len().saturating_sub(self.scroll + room);
+        out.extend(body.into_iter().skip(self.scroll).take(room).map(|line| Line::default().add(Tone::Plain, "  ").join(line)));
+        out.resize_with(height - 2, Line::default);
+        let more = if hidden > 0 { Line::default().add(Tone::Dim, format!("  ↓ {hidden} more")) } else { Line::default() };
+        out.push(if self.note.is_some() { self.status(width) } else { more });
+        out.push(hints(&OPEN_KEYS, width));
+        out
+    }
+
+    /// Draws the tabs. Fits any size from 38 by 20.
+    pub fn draw(&mut self, board: &Board, width: usize, height: usize) -> Picture {
+        let (width, height) = (width.max(38), height.max(20));
+        self.size = (width, height);
+        if let Page::Open(id) = self.page {
+            // An open page never turns into the page of another tab.
+            match board.tile(id) {
+                Some(one) => return Picture(self.open(board, one, width, height)),
+                None => self.left(),
+            }
+        }
+        Picture(self.tiles(board, width, height))
+    }
+}
+
+/// Before the first reading arrives.
+pub(crate) fn first_look(height: usize) -> Picture {
+    let mut lines = vec![Line::default(), Line::default().add(Tone::Dim, "  Looking at the tabs")];
+    lines.resize_with(height.max(3) - 1, Line::default);
+    lines.push(hints(&[("q", "quit")], 38));
+    Picture(lines)
+}

@@ -16,10 +16,11 @@ use ratatui::crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdat
 use serde::{Deserialize, Serialize};
 use terminal_colorsaurus::{QueryOptions, ThemeMode, theme_mode};
 
-use crate::facts::{Facts, State};
+use crate::board::Board;
+use crate::facts::{Facts, Memory, State};
+use crate::grid::Grid;
 use crate::keys::{Ask, Key, View};
-use crate::paint::Theme;
-use crate::screens::first_look;
+use crate::paint::{Picture, Theme};
 use crate::words::{Fact, Name};
 
 /// Rows are sorted again after this long without a key.
@@ -56,6 +57,102 @@ pub fn has_screen() -> bool {
     io::stdin().is_terminal() && io::stdout().is_terminal()
 }
 
+/// What can be on screen: what a machine holds in memory, or what its tabs are doing. Both are drawn, aged and steered
+/// by the same loop, so a rule about keys or old readings holds for both.
+pub(crate) trait Shown: PartialEq + Send + 'static {
+    /// Where the owner is in it.
+    type View: Default;
+    /// Left and right move the cursor. Otherwise they go to another machine.
+    const ARROWS: bool;
+    /// The machine it is about.
+    fn name(&self) -> &Name;
+    /// Every reading of memory in it, of the machine on screen and then of the others. They grow old.
+    fn memories(&mut self) -> Vec<&mut Memory>;
+    /// Keeps the numbers of the last one where they only trembled.
+    fn calm(&mut self, last: &Self);
+    fn draw(&self, view: &mut Self::View, width: usize, height: usize) -> Picture;
+    fn press(&self, view: &mut Self::View, key: Key) -> Option<Ask>;
+    fn say(view: &mut Self::View, note: Fact);
+    /// Nobody has used the keys for a while, so things may move.
+    fn settle(view: &mut Self::View);
+    /// Before the first one arrives.
+    fn first_look(height: usize) -> Picture;
+}
+
+impl Shown for Facts {
+    type View = View;
+    const ARROWS: bool = false;
+
+    fn name(&self) -> &Name {
+        &self.machine.name
+    }
+
+    fn memories(&mut self) -> Vec<&mut Memory> {
+        let others = self.machine.others.iter_mut().filter_map(|other| if let State::Seen { memory, .. } = &mut other.state { Some(memory) } else { None });
+        std::iter::once(&mut self.machine.memory).chain(others).collect()
+    }
+
+    fn calm(&mut self, last: &Self) {
+        Self::calm(self, last);
+    }
+
+    fn draw(&self, view: &mut View, width: usize, height: usize) -> Picture {
+        view.draw(self, width, height)
+    }
+
+    fn press(&self, view: &mut View, key: Key) -> Option<Ask> {
+        view.press(key, self)
+    }
+
+    fn say(view: &mut View, note: Fact) {
+        view.say(note);
+    }
+
+    fn settle(view: &mut View) {
+        view.settle();
+    }
+
+    fn first_look(height: usize) -> Picture {
+        crate::screens::first_look(height)
+    }
+}
+
+impl Shown for Board {
+    type View = Grid;
+    const ARROWS: bool = true;
+
+    fn name(&self) -> &Name {
+        &self.name
+    }
+
+    fn memories(&mut self) -> Vec<&mut Memory> {
+        vec![&mut self.memory]
+    }
+
+    fn calm(&mut self, last: &Self) {
+        Self::calm(self, last);
+    }
+
+    fn draw(&self, view: &mut Grid, width: usize, height: usize) -> Picture {
+        view.draw(self, width, height)
+    }
+
+    fn press(&self, view: &mut Grid, key: Key) -> Option<Ask> {
+        view.press(key, self)
+    }
+
+    fn say(view: &mut Grid, note: Fact) {
+        view.say(note);
+    }
+
+    // The cursor is on a tab, and a tab moves only when its agent has news.
+    fn settle(_: &mut Grid) {}
+
+    fn first_look(height: usize) -> Picture {
+        crate::grid::first_look(height)
+    }
+}
+
 /// Everything that can wake the screen.
 pub(crate) enum News {
     Key(Key),
@@ -80,9 +177,11 @@ pub(crate) fn theme(no_color: Option<&std::ffi::OsStr>) -> Theme {
     }
 }
 
-const fn key(code: KeyCode, control: bool) -> Option<Key> {
+const fn key(code: KeyCode, control: bool, arrows: bool) -> Option<Key> {
     Some(match code {
         KeyCode::Char('c') if control => Key::Char('q'),
+        KeyCode::Left | KeyCode::Char('h') if arrows => Key::Left,
+        KeyCode::Right | KeyCode::Char('l') if arrows => Key::Right,
         KeyCode::Up | KeyCode::Char('k') => Key::Up,
         KeyCode::Down | KeyCode::Char('j') => Key::Down,
         KeyCode::PageUp => Key::PageUp,
@@ -97,13 +196,15 @@ const fn key(code: KeyCode, control: bool) -> Option<Key> {
     })
 }
 
-fn listen(send: &Sender<News>) {
+fn listen(send: &Sender<News>, arrows: bool) {
     loop {
         let news = match event::read() {
-            Ok(Event::Key(pressed)) if pressed.kind != KeyEventKind::Release => match key(pressed.code, pressed.modifiers.contains(KeyModifiers::CONTROL)) {
-                Some(key) => News::Key(key),
-                None => continue,
-            },
+            Ok(Event::Key(pressed)) if pressed.kind != KeyEventKind::Release => {
+                match key(pressed.code, pressed.modifiers.contains(KeyModifiers::CONTROL), arrows) {
+                    Some(key) => News::Key(key),
+                    None => continue,
+                }
+            }
             Ok(Event::Resize(..)) => News::Resized,
             Ok(_) => continue,
             Err(error) => News::Failed(error),
@@ -116,7 +217,7 @@ fn listen(send: &Sender<News>) {
 }
 
 /// The newest facts. Older ones that nobody picked up are dropped, so nothing piles up behind a slow terminal.
-pub(crate) type Newest = Arc<Mutex<Option<Box<Facts>>>>;
+pub(crate) type Newest<S> = Arc<Mutex<Option<Box<S>>>>;
 
 /// How long to wait for news before looking at the clock.
 const TICK: Duration = Duration::from_secs(20);
@@ -130,18 +231,14 @@ struct Received {
 }
 
 impl Received {
-    fn now(facts: &Facts) -> Self {
-        let others = facts.machine.others.iter().map(|other| if let State::Seen { memory, .. } = other.state { memory.minutes_old } else { 0 });
-        Self { at: SystemTime::now(), ages: std::iter::once(facts.machine.memory.minutes_old).chain(others).collect() }
+    fn now<S: Shown>(facts: &mut S) -> Self {
+        Self { at: SystemTime::now(), ages: facts.memories().iter().map(|memory| memory.minutes_old).collect() }
     }
 
-    fn grow_old(&self, facts: &mut Facts) -> bool {
+    fn grow_old<S: Shown>(&self, facts: &mut S) -> bool {
         let passed = self.at.elapsed().map_or(0, |age| age.as_secs() / 60);
-        let others = facts.machine.others.iter_mut().map(|other| if let State::Seen { memory, .. } = &mut other.state { Some(memory) } else { None });
-        let all = std::iter::once(Some(&mut facts.machine.memory)).chain(others);
         let mut changed = false;
-        for (memory, then) in all.zip(&self.ages) {
-            let Some(memory) = memory else { continue };
+        for (memory, then) in facts.memories().into_iter().zip(&self.ages) {
             let minutes = then.saturating_add(passed);
             if minutes >= 2 && memory.minutes_old != minutes {
                 (memory.minutes_old, changed) = (minutes, true);
@@ -158,11 +255,11 @@ const CALM: Duration = Duration::from_secs(30);
 const SWITCH: Duration = Duration::from_secs(5);
 
 /// Draws when something changed, and only then. Returns how often it drew.
-pub(crate) fn drive<B: Backend>(
+pub(crate) fn drive<B: Backend, S: Shown>(
     terminal: &mut Terminal<B>,
     theme: Theme,
     news: &Receiver<News>,
-    newest: &Newest,
+    newest: &Newest<S>,
     asks: &Sender<(Ask, Name)>,
     mut around: impl FnMut(bool) -> io::Result<()>,
 ) -> io::Result<usize>
@@ -170,8 +267,8 @@ where
     B::Error: Send + Sync + 'static,
 {
     // One view for each machine: a mark on one means nothing on another.
-    let (mut views, mut facts, mut draws, mut dirty) = (BTreeMap::<String, View>::new(), None::<Box<Facts>>, 0, true);
-    let on = |facts: Option<&Facts>| facts.map_or_else(String::new, |facts| facts.machine.name.as_str().to_owned());
+    let (mut views, mut facts, mut draws, mut dirty) = (BTreeMap::<String, S::View>::new(), None::<Box<S>>, 0, true);
+    let on = |facts: Option<&S>| facts.map_or_else(String::new, |facts| facts.name().as_str().to_owned());
     let (mut last_key, mut received) = (Instant::now(), Received { at: SystemTime::now(), ages: vec![] });
     // Another machine was asked for. Until it is here, no key may reach the one that is still on screen.
     let mut switching = None::<Instant>;
@@ -183,7 +280,7 @@ where
             terminal
                 .draw(|frame| {
                     let (width, height) = (frame.area().width.into(), frame.area().height.into());
-                    let picture = facts.as_ref().map_or_else(|| first_look(height), |facts| view.draw(facts, width, height));
+                    let picture = facts.as_ref().map_or_else(|| S::first_look(height), |facts| facts.draw(view, width, height));
                     picture.paint(theme, frame.buffer_mut());
                 })
                 .map_err(io::Error::other)?;
@@ -198,20 +295,20 @@ where
         };
         // Before any key, so nobody acts on facts from before a nap.
         if let Some(facts) = &mut facts {
-            dirty |= received.grow_old(facts);
+            dirty |= received.grow_old(&mut **facts);
         }
         // Everything that is already waiting goes into one draw.
         for item in first.into_iter().chain(news.try_iter()) {
             let view = views.entry(on(facts.as_deref())).or_default();
             match item {
                 News::Key(pressed) if pressed != Key::Char('q') && switching.is_some_and(|since| since.elapsed() < SWITCH) => {
-                    view.say(crate::words!(Fact, "One moment, going to the other machine"));
+                    S::say(view, crate::words!(Fact, "One moment, going to the other machine"));
                     dirty = true;
                 }
                 News::Key(pressed) => {
                     (last_key, dirty) = (Instant::now(), true);
                     let ask = match &facts {
-                        Some(facts) => view.press(pressed, facts),
+                        Some(facts) => facts.press(view, pressed),
                         None => (pressed == Key::Char('q')).then_some(Ask::Quit),
                     };
                     match ask {
@@ -219,7 +316,7 @@ where
                         // With the machine on screen, because another one may be there by the time this is done.
                         Some(ask) => {
                             switching = ask.switches().then(Instant::now);
-                            asks.send((ask, facts.as_ref().map_or_else(|| Name::fit(""), |facts| facts.machine.name.clone()))).unwrap_or_default();
+                            asks.send((ask, facts.as_ref().map_or_else(|| Name::fit(""), |facts| facts.name().clone()))).unwrap_or_default();
                         }
                         None => {}
                     }
@@ -231,10 +328,10 @@ where
                         Some(facts) if exact.elapsed() < CALM => new.calm(facts),
                         _ => exact = Instant::now(),
                     }
-                    received = Received::now(&new);
+                    received = Received::now(&mut *new);
                     if facts.as_ref() != Some(&new) {
                         if last_key.elapsed() > SETTLE {
-                            view.settle();
+                            S::settle(view);
                         }
                         if on(facts.as_deref()) != on(Some(&new)) {
                             switching = None;
@@ -251,7 +348,7 @@ where
                     if switched {
                         switching = None;
                     }
-                    view.say(reply.note);
+                    S::say(view, reply.note);
                     dirty = true;
                 }
                 News::Failed(error) => return Err(error),
@@ -270,8 +367,30 @@ where
 /// When the terminal can't be read or drawn.
 pub fn run(
     pause: Duration,
+    bell: (Sender<()>, Receiver<()>),
+    collect: impl FnMut() -> Facts + Send + 'static,
+    answer: impl Fn(Ask, Name) -> Option<Reply> + Send + Sync + 'static,
+) -> io::Result<()> {
+    show(pause, bell, collect, answer)
+}
+
+/// Shows every tab and what its agent is doing, until the owner quits. Everything else is as for [`run`].
+///
+/// # Errors
+/// When the terminal can't be read or drawn.
+pub fn watch(
+    pause: Duration,
+    bell: (Sender<()>, Receiver<()>),
+    collect: impl FnMut() -> Board + Send + 'static,
+    answer: impl Fn(Ask, Name) -> Option<Reply> + Send + Sync + 'static,
+) -> io::Result<()> {
+    show(pause, bell, collect, answer)
+}
+
+fn show<S: Shown>(
+    pause: Duration,
     (hurry, hurried): (Sender<()>, Receiver<()>),
-    mut collect: impl FnMut() -> Facts + Send + 'static,
+    mut collect: impl FnMut() -> S + Send + 'static,
     answer: impl Fn(Ask, Name) -> Option<Reply> + Send + Sync + 'static,
 ) -> io::Result<()> {
     let theme = theme(std::env::var_os("NO_COLOR").as_deref());
@@ -279,9 +398,9 @@ pub fn run(
     let (send, news) = channel();
     let (asks, asked) = channel::<(Ask, Name)>();
     let (keys, facts) = (send.clone(), send.clone());
-    let newest = Newest::default();
+    let newest = Newest::<S>::default();
     let slot = Arc::clone(&newest);
-    thread::spawn(move || listen(&keys));
+    thread::spawn(move || listen(&keys, S::ARROWS));
     thread::spawn(move || {
         loop {
             // What rings from here on is about something newer.
@@ -327,7 +446,7 @@ mod tests {
     fn facts_grow_old_by_themselves() {
         let mut facts = crate::sample_for_tests::facts();
         let ago = |minutes: u64, ages: &[u64]| Received { at: SystemTime::now() - Duration::from_secs(minutes * 60), ages: ages.to_vec() };
-        assert!(!Received::now(&facts).grow_old(&mut facts));
+        assert!(!Received::now(&mut facts).grow_old(&mut facts));
         assert!(ago(45, &[0, 0, 0]).grow_old(&mut facts));
         assert_eq!((facts.machine.memory.minutes_old, others_age(&facts)), (45, 45), "the others grow old too");
         for (old_then, nap, now) in [(120, 5, 125), (1, 1, 2)] {

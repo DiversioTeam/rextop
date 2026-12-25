@@ -27,6 +27,29 @@ program hands it facts, so it can't pick a color, a place, a key or an order.
 | Works from 38 by 20 up | Test: every page at 12 sizes |
 | It looks exactly as approved | Golden files with every character and color |
 
+## The tabs
+
+`rextop tabs` answers one more question: which agent is waiting for me, and what is
+every other one doing? It has its own rules on top of the ones above.
+
+| Rule | What enforces it |
+| --- | --- |
+| Whoever has the next move comes first: needs you, finished, working, quiet, then tabs without an agent | `Board::new` sorts; test for the order |
+| Within a group, the longest wait or the newest news first. An unknown time comes last and is never shown as a number | `Board::new` sorts; `minutes` is optional |
+| A tile is a shade and an edge, never a line around it. Tiles never touch | Test: the allowed characters, and space beside and below every tile |
+| On a tile amber needs you, green is finished, blue is working. Red is still only memory | Test: every line at every size |
+| A tile says the agent's own words. Only an error is named, because the group already says the rest | `tile()` in `grid.rs`; golden files |
+| An account that isn't the one the folder was set up for says so in words | Test at five widths |
+| No account, model or size is shown that isn't known. A tab where nothing runs has no size | The fields are optional; test for 0 MB |
+| Groups without news close when there is no room, and enter opens them | Test |
+| A row of tiles is never without the name of its group | Test: thirty steps down at 12 sizes |
+| The cursor stays on its tab when tabs come and go. An open page never becomes another tab's page | Test |
+| A group never closes under the cursor, so a key never reaches another tab than the one it was meant for | Test |
+| What is off the screen is said, above and below. An agent on the wrong account is named first, also in a closed group and when it isn't the first agent of its tab | `further()` in `grid.rs`; tests |
+| A question that doesn't fit keeps both ends, and goes on to a second line where a tile has one to spare | `both_ends()`; test |
+| What an agent says shows right away, and the screen still costs under 1% of one core | The collector wakes on what Rex sends and reads the programs every 15 seconds; speed test with 400 tabs |
+| Text from agents and tab names can't draw or beep | `Title` and `Heard` clean and cut it; test |
+
 ## Changing the look
 
 1. Change `crates/look` and run `local-ci run`. The golden test shows old and new.
