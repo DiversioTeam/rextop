@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """Records the pictures in the README at the pace of a person.
 
-demo      rextop itself, with its invented sample data
-clean-up  rextop, then a replay of what an agent answered to such a brief, with every name changed
+demo        rextop itself, with its invented sample data
+clean-up    rextop, then a replay of what an agent answered to such a brief, with every name changed
+tabs        the tabs and their agents, while the invented agents ask, finish and go on
+tabs-phone  the same on a screen as narrow as a phone
 
-Needs asciinema and agg. Usage: scripts/record-demo PATH_TO_REXTOP
+Needs asciinema and agg. Usage: scripts/record-demo PATH_TO_REXTOP [NAME...]
+Without a name it records all of them.
 """
 
 import json
@@ -32,6 +35,22 @@ DEMO = [
     (TAB, 2.5), ("h", 5.0), (ESCAPE, 1.5), ("q", 0.5),
 ]
 CLEAN_UP = [("", 3.0), (DOWN, 0.7), (DOWN, 0.6), (DOWN, 1.6), (SPACE, 2.2), ("c", 5.0), ("q", 45.0)]
+# The invented tabs change by themselves: after 8 seconds an agent asks, after 16 one that asked goes on,
+# after 26 one finishes and after 36 a quiet one starts to work. The keys below fit around that.
+TABS = [
+    # Who needs me? While looking, one more agent asks and its tab moves up.
+    ("", 10.5),
+    # Down to the agent that is signed in to the wrong account, and everything about its tab.
+    (DOWN, 0.8), (DOWN, 0.8), (DOWN, 2.0), (ENTER, 6.0), (ESCAPE, 4.0),
+    # On to a quiet one. Meanwhile an agent finishes. Then the quiet one starts, and the cursor goes with it.
+    (DOWN, 1.0), (DOWN, 16.0), ("q", 0.5),
+]
+TABS_PHONE = [
+    ("", 9.5),
+    (DOWN, 0.6), (DOWN, 0.6), (DOWN, 0.6), (DOWN, 0.6), (DOWN, 0.6), (DOWN, 2.0), (ENTER, 5.0), (ESCAPE, 2.5),
+    # Further down, the top says who still waits above.
+    (DOWN, 0.8), (DOWN, 0.8), (DOWN, 0.8), (DOWN, 0.8), (DOWN, 4.5), ("q", 0.5),
+]
 
 # Seconds before each part, and the part. Styles: *bold*, ~dim~, +green+, =amber=.
 ANSWER = [
@@ -80,12 +99,14 @@ def show(output, seconds):
                 return
 
 
-def record(name, command, steps):
+def record(name, command, steps, columns=COLUMNS, rows=ROWS):
     cast = f"docs/{name}.cast"
-    program = ["asciinema", "rec", "--overwrite", "--quiet", "--window-size", f"{COLUMNS}x{ROWS}", "--title", "rextop", "--command", command, cast]
+    program = ["asciinema", "rec", "--overwrite", "--quiet", "--window-size", f"{columns}x{rows}", "--title", "rextop", "--command", command, cast]
     child, terminal = pty.fork()
     if child == 0:
         os.execvp(program[0], program)
+    # The times of the keys count from when the program draws, however long it took to start.
+    select.select([terminal], [], [], 30)
     for keys, seconds in steps:
         if keys:
             os.write(terminal, keys.encode())
@@ -105,5 +126,11 @@ if sys.argv[1] == "--replay":
     replay(sys.argv[2])
 else:
     rextop = os.path.abspath(sys.argv[1])
-    record("demo", f"{rextop} sample", DEMO)
-    record("clean-up", f"{os.path.abspath(__file__)} --replay {rextop}", CLEAN_UP)
+    recordings = {
+        "demo": (f"{rextop} sample", DEMO),
+        "clean-up": (f"{os.path.abspath(__file__)} --replay {rextop}", CLEAN_UP),
+        "tabs": (f"{rextop} sample --tabs", TABS),
+        "tabs-phone": (f"{rextop} sample --tabs", TABS_PHONE, 44, 40),
+    }
+    for name in sys.argv[2:] or recordings:
+        record(name, *recordings[name])

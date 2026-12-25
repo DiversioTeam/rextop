@@ -142,6 +142,24 @@ mod tests {
     }
 
     #[test]
+    fn the_readme_shows_every_command_and_every_recording() {
+        let readme = include_str!("../../../README.md");
+        for (name, ..) in COMMANDS.iter().filter(|(name, ..)| *name != "version") {
+            assert!(readme.contains(&format!("rextop {name}")), "the README doesn't show `rextop {name}`");
+        }
+        let script = include_str!("../../../scripts/record-demo");
+        let recordings: Vec<&str> = script.split("\n        \"").skip(1).filter_map(|rest| rest.split('"').next()).collect();
+        assert!(recordings.contains(&"demo") && recordings.contains(&"tabs"), "{recordings:?}");
+        let docs = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs");
+        for name in recordings {
+            assert!(readme.contains(&format!("docs/{name}.gif")), "the README doesn't show the recording {name}");
+            for kind in ["cast", "gif"] {
+                assert!(docs.join(format!("{name}.{kind}")).is_file(), "docs/{name}.{kind} is missing. Run scripts/record-demo");
+            }
+        }
+    }
+
+    #[test]
     fn the_skill_names_only_commands_that_exist() {
         assert!(SKILL.starts_with("---\nname: rextop\ndescription: "));
         for command in SKILL.split("`rextop ").skip(1).filter_map(|rest| rest.split([' ', '`']).next()) {

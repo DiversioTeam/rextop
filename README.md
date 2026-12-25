@@ -99,6 +99,33 @@ so any agent can use it. `rextop brief` prints it, and part of one looks like th
 It also says what never to do: no `pkill`, no wildcard deletes, no cleared cookies, and
 nothing closed that can't be resumed.
 
+## Every tab and its agent
+
+`rextop tabs` answers another question: which of my agents needs me, and what are the others doing?
+
+![rextop tabs following agents as they ask, finish and go on, with invented data](docs/tabs.gif)
+
+- **Who has the next move comes first:** tabs that need you, then finished, working and quiet
+  ones. Tabs without an agent are small tiles at the end.
+- **It follows the agents as they speak.** A tab moves up within a moment of its agent asking,
+  and the cursor stays on the tab you were looking at.
+- **A tile says** what the agent asks or does, for how long, its account, model and effort, and
+  the memory of everything the tab started.
+- **The wrong account stands out.** "Personal, not Company" means somebody else is signed in
+  there than the folder was set up for. Accounts show once you named them with
+  `rex-agents account`.
+- **`enter`** opens everything about one tab, **`g`** shows the tab in Rex.
+
+It fits the screen it gets, from a wide monitor down to 38 columns, the width of a phone. What
+is above or below the screen is said in words, so nobody who waits is missed:
+
+<p align="center">
+  <img src="docs/tabs-phone.gif" alt="rextop tabs on a screen as narrow as a phone, with invented data" width="360" />
+</p>
+
+`rextop sample --tabs` plays this with invented data. For an agent or a script,
+`rextop tabs --json` prints the same facts once.
+
 ## For agents
 
 What holds memory, and all the evidence, is also there as text and JSON, for this machine and the others:
@@ -107,6 +134,7 @@ What holds memory, and all the evidence, is also there as text and JSON, for thi
 rextop status --json
 rextop status --machine NAME
 rextop machines --json
+rextop tabs --json
 ```
 
 `rextop help` is short. `rextop manual` is the full reference with every JSON field, exit
@@ -139,7 +167,7 @@ brew install diversioteam/tap/rextop
 rextop
 ```
 
-`rextop sample` opens it with invented data. To build it yourself you need
+`rextop sample` opens it with invented data, and `rextop sample --tabs` the tabs. To build it yourself you need
 [Rust](https://rustup.rs) 1.96 or later: `cargo run --release`.
 
 | Key | |
