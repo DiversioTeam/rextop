@@ -232,7 +232,8 @@ up. Sizes are in GB of 1024 x 1024 x 1024 bytes. Times are seconds since 1970.
   instruction, and can be empty.
 - `model`, `effort`: what the agent last answered with. `null` when nothing says: a new
   conversation has no answer yet, and not every agent writes it down.
-- `account`: `null` unless you named your accounts with `rex-agents account`. `label` is the
+- `account`: `null` unless you named your accounts with `rex-agents account`, and `null` when the
+  agent's program could not be read, because then nobody knows where it keeps its sign-in. `label` is the
   account that is signed in where the agent keeps its sign-in, never an address. `checked` is
   `false` when the sign-in itself could not be read and only the folder is known. `set_up_as` is the
   account that folder was set up for when somebody else is signed in there now: every agent on

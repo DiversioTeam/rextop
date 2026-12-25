@@ -27,6 +27,11 @@ const PROGRAMS_EVERY: Duration = Duration::from_secs(15);
 /// Free memory, the cheapest and the first to change.
 pub const MEMORY_EVERY: Duration = Duration::from_secs(2);
 
+/// The program that speaks for an agent. A program number is used again, but not while Rex still says this one does.
+fn speaks_for<'a>(agent: &crate::reading::Agent, processes: &'a [Process]) -> Option<&'a Process> {
+    processes.iter().find(|process| process.pid == agent.pid && agent.pid != 0)
+}
+
 /// Reads the machine again and again.
 pub struct Collector {
     processes: Processes,
@@ -145,9 +150,10 @@ impl Collector {
     /// Adds to each agent what it runs on: the account, the model and the effort. Rex doesn't know these.
     fn describe(&mut self, tabs: &mut std::collections::BTreeMap<String, Tab>, processes: &[Process]) {
         for agent in tabs.values_mut().filter_map(|tab| tab.agent.as_mut()) {
-            // A program number is used again, but not while Rex still says this one speaks for the agent.
-            let process = processes.iter().find(|process| process.pid == agent.pid && agent.pid != 0);
-            agent.account = self.accounts.of(&agent.app, &process.map(|process| process.homes.clone()).unwrap_or_default());
+            let process = speaks_for(agent, processes);
+            // Without its program, or without that program's environment, nobody knows where the agent keeps its sign-in.
+            // The usual folder would be a guess, and a guess must not be shown as checked.
+            agent.account = process.and_then(|process| process.homes.as_ref()).and_then(|homes| self.accounts.of(&agent.app, homes));
             (agent.model, agent.effort) = self.models.of(agent, process);
         }
     }
@@ -314,5 +320,23 @@ impl Latest {
             }
             Ask::NextMachine | Ask::PreviousMachine | Ask::Quit => (say(words!(Fact, "There is only one machine")), None),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::reading::Agent;
+
+    #[test]
+    fn an_agent_without_a_readable_program_has_no_known_folders() {
+        let folders = |agent: &Agent, processes: &[Process]| speaks_for(agent, processes).and_then(|process| process.homes.clone());
+        let agent = Agent { pid: 7, ..Agent::default() };
+        let program = |pid, homes| Process { pid, homes, ..Process::default() };
+        let moved = std::collections::BTreeMap::from([("CODEX_HOME".to_owned(), "/accounts/two".to_owned())]);
+        assert_eq!(folders(&agent, &[program(7, Some(moved.clone()))]), Some(moved.clone()));
+        assert_eq!(folders(&agent, &[program(7, None)]), None, "its environment could not be read");
+        assert_eq!(folders(&agent, &[program(8, Some(moved.clone()))]), None, "its program is gone");
+        assert_eq!(folders(&Agent::default(), &[program(0, Some(moved))]), None, "Rex didn't say which program");
     }
 }

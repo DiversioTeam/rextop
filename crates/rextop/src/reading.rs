@@ -40,8 +40,8 @@ pub struct Process {
     /// It has a connection, or the system doesn't say.
     pub connected: bool,
     /// Where it was told to keep an agent's settings and sign-in, by the variable that says so. Nothing else of its
-    /// environment is kept.
-    pub homes: BTreeMap<String, String>,
+    /// environment is kept. `None` when the environment could not be read: then nobody knows where it keeps them.
+    pub homes: Option<BTreeMap<String, String>>,
 }
 
 /// Which plan an agent runs on.

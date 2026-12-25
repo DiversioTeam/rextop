@@ -155,7 +155,7 @@ impl Models {
         let asked = (after(&words, &["--model", "-m"]).map(str::to_owned), after(&words, &["--effort"]).map(str::to_owned));
         let Some(kind) = kind(&agent.app) else { return asked };
         let (variable, usual) = if kind == Kind::Claude { ("CLAUDE_CONFIG_DIR", ".claude") } else { ("CODEX_HOME", ".codex") };
-        let told = process.and_then(|process| process.homes.get(variable)).map(PathBuf::from);
+        let told = process.and_then(|process| process.homes.as_ref()?.get(variable)).map(PathBuf::from);
         let Some(folder) = told.or_else(|| home().map(|home| home.join(usual))) else { return asked };
         let id = after(&agent.resume, &["--resume", "resume", "--session-id"]).map(str::to_owned).or_else(|| {
             // Claude notes each running conversation in a small file named after its program.
@@ -217,7 +217,7 @@ mod tests {
             folder: "/work/shop".into(),
             ..Agent::default()
         };
-        let process = Process { homes: [("CLAUDE_CONFIG_DIR".to_owned(), folder.display().to_string())].into(), ..Process::default() };
+        let process = Process { homes: Some([("CLAUDE_CONFIG_DIR".to_owned(), folder.display().to_string())].into()), ..Process::default() };
         let mut models = Models::default();
         assert_eq!(models.of(&agent, Some(&process)), both("first-1", "low"), "further back than the first look");
         fs::write(&file, answer("first-1") + &long + &long).expect("a file");
@@ -240,7 +240,7 @@ mod tests {
         )
         .expect("a file");
         let agent = Agent { app: "codex".into(), resume: vec!["codex".into(), "resume".into(), "abc-123".into()], ..Agent::default() };
-        let process = Process { homes: [("CODEX_HOME".to_owned(), folder.display().to_string())].into(), ..Process::default() };
+        let process = Process { homes: Some([("CODEX_HOME".to_owned(), folder.display().to_string())].into()), ..Process::default() };
         assert_eq!(Models::default().of(&agent, Some(&process)), both("astra-2", "high"));
         let other = Agent { resume: vec!["codex".into(), "resume".into(), "../../abc-123".into()], ..agent };
         assert_eq!(Models::default().of(&other, Some(&process)), (None, None), "an ID never leads out of the folder");

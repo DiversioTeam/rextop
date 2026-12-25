@@ -81,12 +81,21 @@ const fn group_tab(_: u32) -> Option<String> {
 pub const HOMES: [&str; 3] = ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR"];
 
 /// What a new program was given by whoever started it: its tab, and where its agent keeps its sign-in.
-type Inherited = (Option<String>, BTreeMap<String, String>);
+type Inherited = (Option<String>, Option<BTreeMap<String, String>>);
 
 /// One line of an environment, if it is one we keep.
 fn kept(entry: &str) -> Option<(&str, &str)> {
     let (name, value) = entry.split_once('=')?;
     (name == "REX_BLOCK" || HOMES.contains(&name)).then_some((name, value)).filter(|(_, value)| !value.is_empty())
+}
+
+/// What leaves an environment: the tab, and the agent folders. A program that runs always has an environment, so an
+/// empty one was not readable, and then the folders are not known. That is not the same as none being set.
+fn leave<'a>(environment: impl Iterator<Item = &'a str>) -> Inherited {
+    let mut entries = environment.peekable();
+    let readable = entries.peek().is_some();
+    let mut found: BTreeMap<String, String> = entries.filter_map(kept).map(|(name, value)| (name.to_owned(), value.to_owned())).collect();
+    (found.remove("REX_BLOCK"), readable.then_some(found))
 }
 
 /// The tabs and agent folders in the environment of new programs. Environments hold secrets: they are read into a list
@@ -95,11 +104,7 @@ fn inherited(new: &[Pid]) -> BTreeMap<u32, Inherited> {
     let Ok(mut short_lived) = System::new() else { return BTreeMap::new() };
     let kind = ProcessRefreshKind::nothing().without_tasks().with_environ(UpdateKind::Always);
     short_lived.refresh_processes_specifics(ProcessesToUpdate::Some(new), true, kind);
-    let read = |process: &sysinfo::Process| {
-        let mut found: BTreeMap<String, String> =
-            process.environ().iter().filter_map(|entry| kept(entry.to_str()?)).map(|(name, value)| (name.to_owned(), value.to_owned())).collect();
-        (found.remove("REX_BLOCK"), found)
-    };
+    let read = |process: &sysinfo::Process| leave(process.environ().iter().filter_map(|entry| entry.to_str()));
     short_lived.processes().iter().map(|(pid, process)| (pid.as_u32(), read(process))).collect()
 }
 
@@ -215,7 +220,7 @@ impl Processes {
                 kb: own_kb(pid, process.memory() / 1024),
                 cpu: process.cpu_usage(),
                 tab: self.tabs.get(&key(process)).and_then(|(tab, _)| tab.clone()),
-                homes: self.tabs.get(&key(process)).map(|(_, homes)| homes.clone()).unwrap_or_default(),
+                homes: self.tabs.get(&key(process)).and_then(|(_, homes)| homes.clone()),
                 // Hundredths of a second for every second: more than one percent.
                 busy_before: process.accumulated_cpu_time() / 10 > process.run_time(),
                 ports: sockets.and_then(|sockets| sockets.listening.get(&pid)).into_iter().flatten().copied().collect(),
@@ -243,6 +248,16 @@ mod tests {
         for entry in ["API_TOKEN=secret", "CLAUDE_CONFIG_DIR=", "MY_CODEX_HOME=/x", "CODEX_HOME", "codex_home=/x"] {
             assert_eq!(kept(entry), None, "{entry}");
         }
+    }
+
+    #[test]
+    fn an_environment_that_could_not_be_read_says_nothing_about_folders() {
+        use std::collections::BTreeMap;
+        let leave = |entries: &[&str]| super::leave(entries.iter().copied());
+        assert_eq!(leave(&[]), (None, None), "not readable is not the same as nothing set");
+        assert_eq!(leave(&["PATH=/bin", "API_TOKEN=secret"]), (None, Some(BTreeMap::new())));
+        let moved = BTreeMap::from([("CODEX_HOME".to_owned(), "/accounts/two".to_owned())]);
+        assert_eq!(leave(&["PATH=/bin", "REX_BLOCK=block:1", "CODEX_HOME=/accounts/two"]), (Some("block:1".to_owned()), Some(moved)));
     }
 
     #[test]
