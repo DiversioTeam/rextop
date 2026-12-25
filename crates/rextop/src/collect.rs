@@ -70,13 +70,30 @@ enum Went {
 /// app is gone or no longer the only one, nothing happens: putting the tab in front for everybody in that session is
 /// not what the key said. From any other terminal, Rex puts the tab in front in its session.
 fn go(session: &str, window: &str) -> Option<Went> {
-    match crate::command::promised() {
-        Some(Ok(app)) => Rex::ShowIn(&app, session, window).run().map(|_| Went::There),
-        Some(Err(())) => None,
-        None => {
-            let inside = std::env::var("REX_BLOCK").is_ok_and(|block| !block.is_empty());
-            Rex::Show(session, window).run().map(|_| if inside { Went::Unsure } else { Went::InFront })
-        }
+    let inside = std::env::var("REX_BLOCK").is_ok_and(|block| !block.is_empty());
+    match route(crate::command::promised(), inside) {
+        Route::App(app) => Rex::ShowIn(&app, session, window).run().map(|_| Went::There),
+        Route::Nothing => None,
+        Route::Front(went) => Rex::Show(session, window).run().map(|_| went),
+    }
+}
+
+/// What a key on the tiles may ask Rex for.
+#[derive(Debug, PartialEq, Eq)]
+enum Route {
+    /// This app goes to the tab.
+    App(String),
+    /// The app the keys promised is gone or no longer the only one. Nothing else is moved in its place.
+    Nothing,
+    /// No app was promised: the tab is put in front in its session.
+    Front(Went),
+}
+
+fn route(promised: Option<Result<String, ()>>, inside: bool) -> Route {
+    match promised {
+        Some(Ok(app)) => Route::App(app),
+        Some(Err(())) => Route::Nothing,
+        None => Route::Front(if inside { Went::Unsure } else { Went::InFront }),
     }
 }
 
@@ -360,12 +377,12 @@ impl Latest {
         Some(Place { session: tab.session, window: tab.window })
     }
 
-    fn show_tile(&self, id: look::Id) -> Option<(Place, Went)> {
+    fn show_tile(&self, id: look::Id) -> Option<(Place, Went, look::Title)> {
         let latest = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let (session, window) = tabs::place(&latest.as_ref()?.0, id)?;
+        let (session, window, label) = tabs::place(&latest.as_ref()?.0, id)?;
         drop(latest);
         let went = go(&session, &window)?;
-        Some((Place { session, window }, went))
+        Some((Place { session, window }, went, look::Title::fit(&label)))
     }
 
     /// Does what the owner asked for, and says how it went. With the tab that should now be on screen.
@@ -383,9 +400,10 @@ impl Latest {
             // From the tiles, on this machine.
             Ask::ShowTab(id) => match self.show_tile(*id) {
                 // The owner is in that tab now, and reads this on the way back.
-                Some((place, Went::There)) => (say(words!(Fact, "You went to that tab")), Some(place)),
-                Some((place, Went::InFront)) => (say(words!(Fact, "In front in Rex on {}. Inside Rex this key takes you there", here)), Some(place)),
-                Some((place, Went::Unsure)) => (say(words!(Fact, "In front in Rex on {}. Rex can't tell which app is yours", here)), Some(place)),
+                // With its name: they may have pressed the number of another tab than they meant.
+                Some((place, Went::There, name)) => (say(words!(Fact, "You went to {}", name.as_str())), Some(place)),
+                Some((place, Went::InFront, _)) => (say(words!(Fact, "In front in Rex on {}. Inside Rex this key takes you there", here)), Some(place)),
+                Some((place, Went::Unsure, _)) => (say(words!(Fact, "In front in Rex on {}. Rex can't tell which app is yours", here)), Some(place)),
                 None => (say(words!(Fact, "Rex could not go to that tab on {}", here)), None),
             },
             // From the list, also for a viewer on another machine: only ever in front. Which app is theirs is for
@@ -407,6 +425,18 @@ impl Latest {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_key_moves_the_promised_app_or_nothing() {
+        // Inside Rex with one app: that app goes, and no other.
+        assert_eq!(route(Some(Ok("client:7".into())), true), Route::App("client:7".into()));
+        // The app that was promised is gone, or a second one joined. Putting the tab in front for everybody in
+        // that session is not what the key said, so nothing happens.
+        assert_eq!(route(Some(Err(())), true), Route::Nothing);
+        // No app was ever promised: the keys said "show in Rex".
+        assert_eq!(route(None, false), Route::Front(Went::InFront));
+        assert_eq!(route(None, true), Route::Front(Went::Unsure));
+    }
     use crate::reading::Agent;
 
     #[test]

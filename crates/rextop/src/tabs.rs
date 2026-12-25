@@ -296,11 +296,11 @@ pub fn board(reading: &Reading) -> Board {
     Board::new(Name::fit(&reading.name), reading.memory, tiles)
 }
 
-/// The session and the tab behind a tile.
+/// The session and the tab behind a tile, and what the tab is called.
 #[must_use]
-pub fn place(reading: &Reading, tile: Id) -> Option<(String, String)> {
+pub fn place(reading: &Reading, tile: Id) -> Option<(String, String, String)> {
     let tab = reading.tabs.as_ref()?.values().find(|tab| id(&tab.session, &tab.window) == tile)?;
-    Some((tab.session.clone(), tab.window.clone()))
+    Some((tab.session.clone(), tab.window.clone(), tab.label.clone()))
 }
 
 /// A machine with every kind of tab, invented.
@@ -378,7 +378,7 @@ mod tests {
         let reading = sample();
         let board = board(&reading);
         assert_eq!(board.counts(), Some([1, 1, 1, 2, 1]));
-        let (session, window) = place(&reading, id("session:1", "window:3")).expect("a tab");
+        let (session, window, _) = place(&reading, id("session:1", "window:3")).expect("a tab");
         assert_eq!((session.as_str(), window.as_str()), ("session:1", "window:3"));
         assert_eq!(place(&reading, id("session:1", "window:gone")), None);
         // Two sessions may number their tabs alike. They are still two tabs.
@@ -386,8 +386,11 @@ mod tests {
         let other = Tab { session: "session:2".into(), window: "window:3".into(), label: "Elsewhere".into(), agent: None };
         two.tabs.as_mut().expect("tabs").insert("block:z".to_owned(), other);
         assert_ne!(id("session:1", "window:3"), id("session:2", "window:3"));
-        assert_eq!(place(&two, id("session:1", "window:3")), Some(("session:1".to_owned(), "window:3".to_owned())));
-        assert_eq!(place(&two, id("session:2", "window:3")), Some(("session:2".to_owned(), "window:3".to_owned())));
+        let found = |session: &str| place(&two, id(session, "window:3")).map(|(session, window, _)| (session, window));
+        assert_eq!(found("session:1"), Some(("session:1".to_owned(), "window:3".to_owned())));
+        assert_eq!(found("session:2"), Some(("session:2".to_owned(), "window:3".to_owned())));
+        // With the name of the tab, for the answer after a key.
+        assert_eq!(place(&two, id("session:2", "window:3")).map(|(.., name)| name).as_deref(), Some("Elsewhere"));
         let mut silent = sample();
         silent.tabs = None;
         assert_eq!(super::board(&silent).counts(), None, "unknown tabs are not no tabs");

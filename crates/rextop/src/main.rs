@@ -269,7 +269,7 @@ fn run(words: &[String]) -> Result<(), Failure> {
                 let note = match ask {
                     Ask::ShowTab(id) => match board.name_of(id) {
                         // The name first: it is what must be left when a narrow screen cuts the line.
-                        Some(name) => words!(Fact, "{}: Rex would go there. These tabs are invented", name),
+                        Some(name) => words!(Fact, "Rex would go to {}", name),
                         None => words!(Fact, "That tab is gone"),
                     },
                     _ => words!(Fact, "This is sample data, so nothing happens"),
