@@ -2063,9 +2063,13 @@ fn feedback_leaves_the_screen_with_nothing_else_happening() {
 
 #[test]
 fn a_key_acts_only_on_a_screen_that_was_there_when_it_was_typed() {
+    let goes_where = |ask: &crate::Ask| match ask {
+        crate::Ask::ShowTab(id) | crate::Ask::GoIn(id, _) => board().name_of(*id).map(str::to_owned),
+        _ => None,
+    };
     // What is asked of Rex after these things arrive while the tiles are on screen. With new facts, they are
     // drawn before the rest arrives.
-    let asked_with = |facts: Option<Board>, arrive: Vec<News>| {
+    let went_with = |facts: Option<Board>, arrive: Vec<News>| {
         let (send, news) = channel();
         let (asks, asked) = channel();
         let newest: Newest<Board> = Newest::default();
@@ -2086,9 +2090,18 @@ fn a_key_acts_only_on_a_screen_that_was_there_when_it_was_typed() {
         drive(&mut terminal, Theme::Dark, &news, &newest, &asks, |_| Ok(())).expect("drew");
         typing.join().expect("typed");
         let text: String = terminal.backend().buffer().content().iter().map(ratatui::buffer::Cell::symbol).collect();
-        (asked.try_iter().count(), text)
+        let went: Vec<String> = asked.try_iter().filter_map(|(ask, ..): (crate::Ask, crate::Name, Instant)| goes_where(&ask)).collect();
+        (went, text)
+    };
+    let asked_with = |facts: Option<Board>, arrive: Vec<News>| {
+        let (went, text) = went_with(facts, arrive);
+        (went.len(), text)
     };
     let asked_after = |arrive: Vec<News>| asked_with(None, arrive);
+    // A key that is too old does nothing at all: not even move the cursor, which the next g would go by.
+    let old = Instant::now().checked_sub(Duration::from_secs(1)).expect("a second ago");
+    let (went, text) = went_with(None, vec![News::Key(Key::Char('2'), old), News::Key(Key::Char('g'), Instant::now() + Duration::from_millis(300))]);
+    assert_eq!(went, ["Login page copy"], "{text}");
     // A tab closed, the screen was drawn again and the cursor is on another tab. A key typed before that drawing
     // was typed at the screen before it.
     let closed = Board { tiles: board().tiles.map(|tiles| tiles.into_iter().filter(|tile| tile.name.as_str() != "Login page copy").collect()), ..board() };
@@ -2207,7 +2220,17 @@ fn processor_use_is_said_as_a_part_of_the_machine_and_only_when_it_is_news() {
     assert!(none.contains("Old spike") && !none.contains("Processor"), "{none}");
     // The list says what all tabs take together, and the account never hides what one tab takes.
     let list = tabs_at(&board, 100, 34, &[Key::Char('m')]).1.text();
-    assert!(list.contains("Most memory first   processor 2.9 of 16 cores"), "{list}");
+    assert!(list.contains("Most memory first   processor 2.9 of 16 cores, most in 7 Api rate limits"), "{list}");
+    // The busiest tab is not the largest one here, and its number is the one its row has.
+    let other = with(&board, "Flaky test hunt", |tile| tile.cpu = 600);
+    let (mut view, _) = tabs_at(&other, 100, 34, &[Key::Char('m')]);
+    let text = view.draw(&other, 100, 34).text();
+    assert!(text.contains("processor 8.0 of 16 cores, most in 6 Flaky test hunt"), "{text}");
+    assert_eq!(goes_to(&mut view, Key::Char('6'), &other).as_deref(), Some("Flaky test hunt"));
+    // Nobody is named for less than half a core.
+    let mild = with(&with(&board, "Api rate limits", |tile| tile.cpu = 40), "Flaky test hunt", |tile| tile.cpu = 30);
+    let text = tabs_at(&mild, 100, 34, &[Key::Char('m')]).1.text();
+    assert!(text.contains("processor 0.9 of 16 cores") && !text.contains("most in"), "{text}");
     let roomy = tabs_at(&board, 130, 34, &[Key::Char('m')]).1.text();
     assert!(roomy.contains("working for 6m · Personal, not Company · 1.0 of 16 cores"), "{roomy}");
     let calm = Board {
@@ -2387,4 +2410,91 @@ fn a_question_in_the_list_leaves_with_its_tab() {
         Board { tiles: board.tiles.clone().map(|tiles| tiles.into_iter().filter(|tile| tile.name.as_str() != asked_about).collect()), ..board.clone() };
     let after = view.draw(&closed, 100, 34).text();
     assert!(!after.contains("Press g again"), "{after}");
+}
+
+#[test]
+fn the_largest_tab_is_the_same_one_everywhere() {
+    // Two tabs hold the same. The first line, the line above the keys and the first row of the list name one tab.
+    let board = with(&board(), "Development server", |tile| tile.mb = 2400);
+    let wide = tabs_at(&board, 100, 34, &[]).1.text();
+    assert!(wide.lines().nth(1).is_some_and(|top| top.contains("Api rate limits 2.4 GB")), "{wide}");
+    let small = tabs_at(&board, 38, 20, &[]).1.text();
+    assert!(small.contains("m largest: Api rate limits 2.4 GB"), "{small}");
+    let (mut view, _) = tabs_at(&board, 38, 20, &[Key::Char('m')]);
+    let list = view.draw(&board, 38, 20).text();
+    assert!(list.contains("g goes to Api rate limits"), "{list}");
+    assert_eq!(goes_to(&mut view, Key::Char('g'), &board).as_deref(), Some("Api rate limits"));
+}
+
+#[test]
+fn the_wrong_account_is_never_given_up_for_a_figure() {
+    let board = board();
+    // A quiet tab on the wrong account that takes eight cores, on the smallest screen.
+    let busy = with(&board, "Trip planning", |tile| {
+        tile.cpu = 800;
+        tile.workers[0].account = Some(crate::Account { label: crate::Name::fit("Personal"), checked: true, set_up_as: Some(crate::Name::fit("Company")) });
+    });
+    let busy = Board {
+        tiles: busy.tiles.map(|tiles| tiles.into_iter().filter(|tile| ["Trip planning", "Login page copy"].contains(&tile.name.as_str())).collect()),
+        ..busy
+    };
+    // (Three tiles side by side at 100 columns leave a quiet tile 20 letters beside its size, one too few for this
+    // account with or without a figure: `FINDINGS.md`, P3-50.)
+    for (width, height) in [(38, 20), (44, 40), (80, 24), (160, 45)] {
+        let text = tabs_at(&busy, width, height, &[]).1.text();
+        let at = text.lines().skip(3).position(|line| line.contains("Trip planning")).expect("the tile");
+        let tile = text.lines().skip(3 + at).take(3).collect::<Vec<_>>().join("\n");
+        assert!(tile.contains("Personal, not Company"), "{width}x{height}\n{text}");
+    }
+    // In the list a row that has no room for the account keeps what the agent does, and the line above the keys
+    // says that one is on the wrong account, with the key that finds it.
+    let small = tabs_at(&board, 38, 30, &[Key::Char('m')]).1.text();
+    assert!(small.lines().any(|row| row.contains("Flaky test hunt") && row.trim_end().ends_with("working")), "{small}");
+    assert!(small.contains("w 1 on the wrong account"), "{small}");
+    // Also where the rows have bars: a waiting agent says that it waits, and the line says the rest.
+    let asks = with(&board, "Flaky test hunt", |tile| tile.workers[0].doing = crate::Doing::Asks);
+    let middle = tabs_at(&asks, 56, 30, &[Key::Char('m')]).1.text();
+    assert!(middle.lines().any(|row| row.contains("Flaky test hunt") && row.contains("needs you")), "{middle}");
+    assert!(middle.contains("w 1 on the wrong account"), "{middle}");
+    // Where every row says it, the line doesn't repeat it.
+    let wide = tabs_at(&board, 100, 34, &[Key::Char('m')]).1.text();
+    assert!(!wide.contains("w 1 on the wrong account"), "{wide}");
+    // A narrow list still says what the tabs take of the processor.
+    assert!(small.contains("Most memory first   2.9 of 16 cores"), "{small}");
+}
+
+#[test]
+fn no_question_is_left_when_the_last_tab_closed() {
+    let board = board();
+    let (mut view, _) = tabs_at(&board, 100, 34, &[]);
+    view.press(Key::Char('m'), &board);
+    assert_eq!(view.press(Key::Char('g'), &board), None);
+    assert!(view.draw(&board, 100, 34).text().contains("Press g again"));
+    let none = Board { tiles: Some(vec![]), ..board.clone() };
+    let text = view.draw(&none, 100, 34).text();
+    assert!(text.contains("No tabs are open in Rex") && !text.contains("Press g again"), "{text}");
+    // And nothing was asked while Rex only gave no answer: that question is still owed.
+    let (mut view, _) = tabs_at(&board, 100, 34, &[]);
+    view.press(Key::Char('m'), &board);
+    view.press(Key::Char('g'), &board);
+    view.draw(&board, 100, 34);
+    let silent = Board { tiles: None, ..board.clone() };
+    view.draw(&silent, 100, 34);
+    assert!(view.draw(&board, 100, 34).text().contains("Press g again"));
+}
+
+#[test]
+fn the_key_for_the_list_is_named_on_a_group_too() {
+    // Only quiet tabs and tabs without an agent: the cursor starts on the name of a group.
+    let board = board();
+    let quiet = Board {
+        tiles: board.tiles.clone().map(|tiles| tiles.into_iter().filter(|tile| matches!(tile.turn(), Turn::Quiet | Turn::Other)).collect()),
+        ..board.clone()
+    };
+    for (width, height) in [(100, 34), (60, 24), (44, 30), (38, 20)] {
+        let text = tabs_at(&quiet, width, height, &[]).1.text();
+        let end: Vec<&str> = text.lines().rev().take(3).collect();
+        assert!(end.iter().any(|line| line.contains("m memory") || line.contains("m largest")), "{width}x{height}\n{text}");
+        assert!(text.lines().all(|line| line.chars().count() <= width), "{width}x{height}\n{text}");
+    }
 }

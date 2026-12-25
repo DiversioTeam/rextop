@@ -79,6 +79,11 @@ pub(crate) trait Shown: PartialEq + Send + 'static {
     fn meaning(_view: &Self::View) -> String {
         String::new()
     }
+    /// Whether this key is one that takes the owner to a tab. Such a key does nothing at all when it was typed at
+    /// another screen than the one it reaches: not even move the cursor, which the next key would go by.
+    fn heads_for_a_tab(_key: Key) -> bool {
+        false
+    }
     fn due(_view: &Self::View) -> Option<Duration> {
         None
     }
@@ -151,6 +156,10 @@ impl Shown for Board {
 
     fn press(&self, view: &mut Grid, key: Key) -> Option<Ask> {
         view.press(key, self)
+    }
+
+    fn heads_for_a_tab(key: Key) -> bool {
+        matches!(key, Key::Char('1'..='9' | 'g'))
     }
 
     fn say(view: &mut Grid, note: Fact) {
@@ -345,6 +354,11 @@ where
                     (last_key, dirty) = (Instant::now(), true);
                     // Typed before the screen it would act on was there, or so long ago that the owner has moved on.
                     let unread = typed.elapsed() > STALE || (typed < shown.0 && shown.1);
+                    if unread && S::heads_for_a_tab(pressed) {
+                        // Not pressed at all: a number moves the cursor, and the next g would go by it.
+                        S::say(view, crate::words!(Fact, "Screen changed. Press that key again"));
+                        continue;
+                    }
                     let ask = match &facts {
                         Some(facts) => facts.press(view, pressed),
                         None => (pressed == Key::Char('q')).then_some(Ask::Quit),

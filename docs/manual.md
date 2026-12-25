@@ -105,7 +105,8 @@ more than a fifth than one above it.
 
 What a tab takes of the processor is said as a part of the machine ("1.8 of 16 cores"), in the
 list and on the tab's page ("1.8 of 16 cores, 11% of this machine"). The list's first line says
-what all tabs take together. A tile says it only when it is news: an agent at work from a
+what all tabs take together and which tab takes the most, with its number ("processor 2.9 of
+16 cores, most in 7 Api rate limits"). A tile says it only when it is news: an agent at work from a
 quarter of the machine, any other tab from half a core, which means something was left running.
 The page gives the figure however small, and says "Almost idle" only for what rounds to
 nothing. A tab where nothing runs has no figure. On another machine the number of its cores is

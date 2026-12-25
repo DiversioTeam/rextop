@@ -22,7 +22,7 @@ const WIDEST: usize = 46;
 /// Between two tiles.
 const GUTTER: usize = 2;
 /// On the name of a group that opens and closes.
-const FOLD_KEYS: [Hint; 3] = [("arrows", "move"), ("enter", "open or close"), ("q", "quit")];
+const FOLD_KEYS: [Hint; 4] = [("arrows", "move"), ("enter", "open or close"), ("m", "memory"), ("q", "quit")];
 /// Where the bar of a group starts, and how long the longest is.
 const BAR_AT: usize = 34;
 const BAR: usize = 10;
@@ -254,11 +254,7 @@ fn tile(tile: &Tile, width: usize, tall: bool, picked: bool, number: Option<usiz
     if matches!(turn, Turn::Quiet) {
         // An agent that rests gets one line. Its account still matters: it holds that plan's window.
         // What it left running is the news on this line, so the agent's name gives way to it.
-        let who = match (tile.programs, cpu.is_empty()) {
-            (0, _) => who(worker, &label, "nothing running", false, room),
-            (_, true) => who(worker, &label, "", false, room),
-            (_, false) => fit(&[who(worker, &label, "", false, room.saturating_sub(cpu.width() + 3)), cpu.clone()], room),
-        };
+        let who = if tile.programs == 0 { who(worker, &label, "nothing running", false, room) } else { who_and(worker, &label, &cpu, room) };
         lines.push(sized(who_line(edge(), &who, &label, wrong)));
         return lines.into_iter().map(|line| line.pad(width).on(ground)).collect();
     }
@@ -281,11 +277,7 @@ fn tile(tile: &Tile, width: usize, tall: bool, picked: bool, number: Option<usiz
         lines.pop();
         lines.push(edge().add(Tone::Plain, first));
         lines.push(edge().add(Tone::Plain, both_ends(&rest, inner)));
-        let who = if cpu.is_empty() {
-            who(worker, &label, "", false, room)
-        } else {
-            fit(&[who(worker, &label, "", false, room.saturating_sub(cpu.width() + 3)), cpu.clone()], room)
-        };
+        let who = who_and(worker, &label, &cpu, room);
         lines.push(sized(who_line(edge(), &who, &label, wrong)));
     } else if tall && wrong {
         // The wrong account gets a line of its own.
@@ -322,6 +314,17 @@ fn who(worker: &Worker, label: &str, last: &str, effort: bool, width: usize) -> 
     let room = if label.is_empty() { width } else { width.saturating_sub(label.width() + 3) };
     let form = forms.into_iter().find(|form| !form.is_empty() && form.width() <= room).unwrap_or_default();
     fit(&[label.to_owned(), form, last.to_owned()], width)
+}
+
+/// The same with what the tab takes of the processor at the end. The agent's name gives way to that figure, the
+/// account never does: where both don't fit, the figure is left to the list and the tab's page.
+fn who_and(worker: &Worker, label: &str, cpu: &str, width: usize) -> String {
+    let plain = who(worker, label, "", false, width);
+    if cpu.is_empty() {
+        return plain;
+    }
+    let with = fit(&[who(worker, label, "", false, width.saturating_sub(cpu.width() + 3)), cpu.to_owned()], width);
+    if with.starts_with(label) && with.ends_with(cpu) { with } else { plain }
 }
 
 /// The account and the agent. An account that is not the expected one stands out, in words and in weight.
@@ -372,7 +375,9 @@ fn further(arrow: &str, counts: [usize; 5], astray: usize, width: usize) -> Stri
 
 /// The tab that holds the most memory, when anything was measured.
 fn most(board: &Board) -> Option<&Tile> {
-    board.tiles.iter().flatten().filter(|tile| tile.programs > 0 && tile.mb > 0).max_by_key(|tile| tile.mb)
+    // Of two that hold the same, the first: that is the one the list by memory puts on its first row.
+    let measured = board.tiles.iter().flatten().filter(|tile| tile.programs > 0 && tile.mb > 0);
+    measured.fold(None, |best: Option<&Tile>, tile| if best.is_none_or(|best| tile.mb > best.mb) { Some(tile) } else { best })
 }
 
 /// The machine and its free memory, then what the tabs hold together and which tab holds the most. One line at
@@ -412,12 +417,13 @@ fn header(board: &Board, width: usize, largest: Option<(&Tile, Option<usize>)>) 
 
 /// Why a tab is where it is in the list by memory: what its agent does and since when, as the main screen says why
 /// a thing can go. The wrong account comes before everything. `true` when the words must stand out.
-fn reason(tile: &Tile, of: u32, room: usize) -> (String, bool) {
+/// Why a tab is in the list, whether that is to be bold, and whether it names a wrong account.
+fn reason(tile: &Tile, of: u32, room: usize) -> (String, bool, bool) {
     let astray = tile.workers.iter().find(|worker| worker.wrong()).and_then(|worker| worker.account.as_ref()).map(account);
     let Some(worker) = tile.lead() else {
         let what = if tile.programs == 0 { "nothing running".to_owned() } else { programs(tile.programs) };
         let long = fit(&[what, cores(tile.cpu, of)], room);
-        return (if long.width() <= room && room >= 15 { long } else { "no agent".to_owned() }, false);
+        return (if long.width() <= room && room >= 15 { long } else { "no agent".to_owned() }, false, false);
     };
     let time = worker.minutes.filter(|minutes| *minutes > 0).map(span);
     let (long, short) = match (worker.doing, time) {
@@ -438,7 +444,6 @@ fn reason(tile: &Tile, of: u32, room: usize) -> (String, bool) {
         // What the agent does is said in words before the account is: weight and color alone say nothing without
         // colors. Then the account, then what the tab takes of the processor. Somebody who waits never loses
         // that word: on the narrowest rows the line above the keys says that an account is wrong.
-        let waits = matches!(worker.doing, Doing::Asks | Doing::Failed);
         let join = |pieces: &[&str]| pieces.iter().filter(|piece| !piece.is_empty()).copied().collect::<Vec<_>>().join(" · ");
         let forms = [
             join(&[&long, &label, &idle]),
@@ -447,9 +452,10 @@ fn reason(tile: &Tile, of: u32, room: usize) -> (String, bool) {
             join(&[short, &label]),
             join(&[short, "wrong account"]),
             join(&[short, "wrong"]),
-            if waits { short.to_owned() } else { "wrong account".to_owned() },
         ];
-        return (forms.into_iter().find(fits).unwrap_or_else(|| "wrong".to_owned()), true);
+        // Where nothing of the account fits, the row keeps what the agent does and the list says the rest on the
+        // line above the keys.
+        return forms.into_iter().find(fits).map_or_else(|| (short.to_owned(), true, false), |text| (text, true, true));
     }
     let both = if idle.is_empty() { long.clone() } else { format!("{long}, {idle}") };
     // What a tab takes of the processor tells more than since when.
@@ -464,6 +470,7 @@ fn reason(tile: &Tile, of: u32, room: usize) -> (String, bool) {
         } else {
             short.to_owned()
         },
+        false,
         false,
     )
 }
@@ -1209,7 +1216,8 @@ impl Grid {
         let numbers = (1..=NUMBERED).filter(|number| self.slots[number - 1].is_some_and(|id| in_sight.iter().any(|(one, _)| *one == id)));
         let keys = match self.spot {
             Some(Spot::Fold(_)) if width >= 56 => FOLD_KEYS.to_vec(),
-            Some(Spot::Fold(_)) => FOLD_KEYS[1..].to_vec(),
+            Some(Spot::Fold(_)) if width >= 42 => FOLD_KEYS[1..].to_vec(),
+            Some(Spot::Fold(_)) => vec![FOLD_KEYS[1], FOLD_KEYS[3]],
             _ => {
                 let beside = plan.bands.iter().any(|band| matches!(band, Band::Tiles { tiles, .. } if tiles.len() > 1));
                 tile_keys(board.reach, width, numbers.clone().min().zip(numbers.max()), board.tiles.iter().flatten().any(Tile::wrong), beside)
@@ -1217,7 +1225,7 @@ impl Grid {
         };
         // No key is a secret: where the keys have no room for the one that lists the tabs by memory, a line above
         // them names it. Beside what is out of sight where that fits, else on the line under the tiles.
-        let unnamed = !keys.iter().any(|(key, _)| *key == "m") && !matches!(self.spot, Some(Spot::Fold(_)));
+        let unnamed = !keys.iter().any(|(key, _)| *key == "m");
         let fits = text.width() == 0 || text.width() + 11 <= width;
         // An empty line under the tiles, so what follows never reads as the caption of the last one. Where the top
         // line had no room to name the tab that holds the most, this line does, with the key that lists them all.
@@ -1236,7 +1244,8 @@ impl Grid {
         };
         // Feedback takes this line before it takes the one that says what is out of sight.
         let free = spare && self.noted().is_some();
-        let names_m = key.width() > 0;
+        // Only what is drawn names a key: feedback may have this line for its six seconds.
+        let names_m = key.width() > 0 && !(beside || free);
         out.push(if beside || free { self.status(width) } else { key });
         // The key in it reads as a key, like those on the last line.
         let further = match text.split_once(" w ") {
@@ -1314,10 +1323,27 @@ impl Grid {
             (true, _) => format!("processor {}", part(all, board.cores)),
         };
         let title = Line::default().bold(Tone::Plain, "  Most memory first");
-        out.push(if width >= 19 + 3 + taken.width() && !taken.is_empty() { title.add(Tone::Dim, format!("   {taken}")) } else { title });
+        // And which tab takes the most of it, with its number: the list is in another order.
+        let busiest = order.iter().copied().max_by_key(|tile| tile.cpu).filter(|tile| tile.cpu >= 50);
+        let most_in = busiest.map(|tile| {
+            let number = self.slots.iter().position(|slot| *slot == Some(tile.id)).map_or_else(String::new, |at| format!("{} ", at + 1));
+            (number, tile.name.as_str().to_owned())
+        });
+        let brief = taken.strip_prefix("processor ").filter(|figure| figure.contains("cores")).unwrap_or_default();
+        out.push(match most_in {
+            _ if taken.is_empty() => title,
+            _ if width < 19 + 3 + taken.width() && !brief.is_empty() && width >= 19 + 3 + brief.width() => title.add(Tone::Dim, format!("   {brief}")),
+            _ if width < 19 + 3 + taken.width() => title,
+            Some((number, name)) if width >= 19 + 3 + taken.width() + 10 + number.width() + name.width() => {
+                title.add(Tone::Dim, format!("   {taken}, most in ")).bold(Tone::Plain, number).add(Tone::Plain, name)
+            }
+            _ => title.add(Tone::Dim, format!("   {taken}")),
+        });
         if self.first > 0 {
             out[2] = Line::default().add(Tone::Dim, format!("  ↑ {} more", self.first));
         }
+        // Whether a row on the wrong account had no room to say so.
+        let mut unsaid = false;
         for tile in order.iter().skip(self.first).take(room) {
             let picked = self.spot == Some(Spot::Tile(tile.id));
             let (_, tone) = name_and_tone(tile.turn());
@@ -1332,7 +1358,8 @@ impl Grid {
             let line = if bars { line.add(Tone::Plain, "  ").add(tone, drawn).pad(4 + name_room + 2 + sized + 2 + BAR) } else { line };
             // A narrow row is used to its last column: the name needs it more than a margin does.
             let room = width.saturating_sub(line.width() + if bars { 3 } else { 2 });
-            let (why, loud) = reason(tile, board.cores, room);
+            let (why, loud, named) = reason(tile, board.cores, room);
+            unsaid |= tile.wrong() && !named;
             let line = line.add(Tone::Plain, "  ");
             let line = if loud { line.bold(Tone::Plain, why) } else { line.add(Tone::Dim, why) }.pad(width);
             out.push(if picked { line.under_cursor_after_edge() } else { line });
@@ -1340,8 +1367,9 @@ impl Grid {
         out.resize_with(height - 3, Line::default);
         let below = order.len().saturating_sub(self.first + room);
         let wrong = order.iter().filter(|tile| tile.wrong()).count();
-        // Where a row has no room for the account's name, this line names the key that finds it.
-        let more = match (below > 0, wrong > 0 && !bars) {
+        // Where a row has no room for the account, or is out of sight, this line names the key that finds it.
+        let astray_in_sight = order.iter().skip(self.first).take(room).filter(|tile| tile.wrong()).count();
+        let more = match (below > 0, unsaid || astray_in_sight < wrong) {
             (true, true) => format!("  ↓ {below} more · w {wrong} on the wrong account"),
             (true, false) => format!("  ↓ {below} more"),
             (false, true) => format!("  w {wrong} on the wrong account"),
@@ -1476,6 +1504,11 @@ impl Grid {
         if board.tiles.is_none() {
             self.painted = None;
             return Picture(self.tiles(board, width, height));
+        }
+        // Rex says there are no tabs. Then no number means one and no question is open.
+        if board.tiles.as_ref().is_some_and(Vec::is_empty) {
+            self.assign(board, &[]);
+            (self.question, self.painted) = (None, None);
         }
         self.reach = (board.reach, board.promise);
         if let Page::Open(id) = self.page {

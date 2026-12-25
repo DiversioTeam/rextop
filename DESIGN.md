@@ -58,6 +58,10 @@ every other one doing? It has its own rules on top of the ones above.
 | In the list, somebody who waits says so in words before a wrong account does, and a question leaves with its tab | Tests: `a_tab_that_waits_on_the_wrong_account_says_both_in_the_list`, `a_question_in_the_list_leaves_with_its_tab` |
 | A tab that rests still says what it left running. "Almost idle" only for what rounds to nothing | Test: `a_tab_that_rests_still_says_what_it_left_running` |
 | A key is as old as when it was typed: the wait for the screen and the wait behind another key are one wait | Test: `a_key_is_as_old_as_when_it_was_typed` |
+| A key for a tab that was typed at another screen does nothing at all, not even move the cursor the next `g` would go by | Test through the loop: an old `2` and a fresh `g` go to the tab that was under the cursor |
+| The tab named as the largest is the same one on the first line, above the keys and on the first row of the list | Test: `the_largest_tab_is_the_same_one_everywhere` |
+| The wrong account is never given up for a figure. A row of the list without room for it keeps what its agent does, and the line above the keys says the rest | Test: `the_wrong_account_is_never_given_up_for_a_figure` |
+| No question is left when Rex says there are no tabs | Test: `no_question_is_left_when_the_last_tab_closed` |
 | No bars on tiles: a grid has no common edge to compare them from | The owner's review of 2026-12-25 and three models, twice; on the checklist |
 | `g` goes only to a tab the cursor was drawn on, or whose page was on screen. Keys can arrive faster than the screen is drawn | Test: an arrow and `g` together, by way of a page that was never drawn, a `w` that finds nothing and `g` |
 | A question is answered only after it was on screen long enough to read, by a press that is no repeat of a held key. It is owed that answer whatever made the key ask, and asking again early does not start the wait afresh | Test: the same key again at once, held for four seconds, every half second, across the end of the half minute, and for `g` |
