@@ -377,12 +377,13 @@ impl Grid {
         let fits = |plan: &Plan| plan.bands.is_empty() || plan.lines(0, plan.bands.len() - 1) <= room;
         // With nothing else to show, the agents that rest are what the owner came for.
         let nothing_new = Turn::ALL[..3].iter().all(|turn| board.of(*turn).next().is_none());
-        // The group the cursor is in never closes by itself: the cursor would have to jump to another tab.
+        // The group the cursor is in is open, even one the owner closed before the tab moved into it:
+        // the cursor would have to jump to another tab. To close it, the cursor goes to its name first.
         let held = match self.spot {
             Some(Spot::Tile(id)) => board.tile(id).and_then(|tile| fold(tile.turn())),
             _ => None,
         };
-        let wish = |open: [bool; 2]| [0, 1].map(|at| self.folds[at].unwrap_or(open[at] || held == Some(at)));
+        let wish = |open: [bool; 2]| [0, 1].map(|at| held == Some(at) || self.folds[at].unwrap_or(open[at]));
         // A tile has a line for where the agent works and what it uses, while everything with news still fits.
         let tall = fits(&build([false, false], true, packed));
         // One lattice for the whole screen while that fits. Only when rows run out are the groups without news packed.

@@ -942,6 +942,32 @@ fn a_group_never_closes_under_the_cursor() {
 }
 
 #[test]
+fn a_group_the_owner_closed_still_opens_for_the_cursor() {
+    let mut now = board();
+    let (mut view, _) = tabs_at(&now, 80, 34, &[]);
+    // Down to the name of the quiet group, which is the first place that is not a tab.
+    while view.press(Key::Char('g'), &now).is_some() {
+        view.press(Key::Down, &now);
+        view.draw(&now, 80, 34);
+    }
+    // Opened and closed again by hand, then up to the last working tab.
+    for key in [Key::Enter, Key::Enter, Key::Up] {
+        view.press(key, &now);
+        view.draw(&now, 80, 34);
+    }
+    assert!(view.draw(&now, 80, 34).text().contains("Quiet  5 · 3.1 GB  ▸"));
+    let Some(crate::Ask::ShowTab(id)) = view.press(Key::Char('g'), &now) else { panic!("on a tab") };
+    let tile = now.tiles.as_mut().expect("tiles").iter_mut().find(|tile| tile.id == id).expect("it");
+    assert_eq!(tile.turn(), Turn::Working);
+    let name = tile.name.as_str().to_owned();
+    tile.workers.iter_mut().for_each(|worker| worker.doing = crate::board::Doing::Quiet);
+    let now = Board::new(now.name.clone(), now.memory, now.tiles.clone());
+    let after = view.draw(&now, 80, 34).text();
+    assert!(after.contains(&name) && after.contains('▾'), "{after}");
+    assert_eq!(view.press(Key::Char('g'), &now), Some(crate::Ask::ShowTab(id)));
+}
+
+#[test]
 fn what_was_scrolled_away_is_still_said() {
     let board = board();
     let top = tabs_at(&board, 38, 20, &[]).1.text();
