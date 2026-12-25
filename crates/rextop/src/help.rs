@@ -91,7 +91,7 @@ Example: rextop machines --json",
         "rextop sample [--tabs]",
         "Opens the screen with invented data. Needs a terminal.
 
-  --tabs   The tabs and their agents, instead of what holds memory",
+  --tabs   The tabs and their agents, instead of what holds memory. They change as agents would",
     ),
     ("manual", "rextop manual", "Prints the full manual. It is inside this program, so it fits this version."),
     (

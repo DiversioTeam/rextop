@@ -108,7 +108,8 @@ as `rextop/SKILL.md` in `~/.agents/skills` (Codex, Antigravity, OpenCode, Pi) an
 
 ### `rextop sample [--tabs]`
 
-Opens the screen with invented data.
+Opens the screen with invented data. With `--tabs` it opens the tabs instead, where the invented
+agents ask, finish and go on, and start again after a minute.
 
 `--brief`, `--sample`, `--version` and `--help` still work.
 

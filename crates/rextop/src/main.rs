@@ -250,7 +250,8 @@ fn run(words: &[String]) -> Result<(), Failure> {
         "sample" if options.tabs => {
             needs_screen()?;
             let answer = |_: Ask, _: Name| Some(Reply { note: words!(Fact, "This is sample data, so nothing happens"), copy: None });
-            return Ok(look::watch(Duration::from_secs(3600), std::sync::mpsc::channel(), sample::board, answer)?);
+            let began = std::time::Instant::now();
+            return Ok(look::watch(Duration::from_secs(1), std::sync::mpsc::channel(), move || sample::board_after(began.elapsed().as_secs()), answer)?);
         }
         "sample" => {
             needs_screen()?;
