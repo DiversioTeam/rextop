@@ -101,7 +101,8 @@ row, so `m` and then `g` go to the tab that holds the most. A tab keeps the numb
 the tiles, the cursor stays on its tab while rows move, and every other key works as on the
 tiles. `m` or `esc` leads back, with the cursor on the tab picked in the list. A row on the
 wrong account still says what its agent does ("working for 6m · Personal, not Company"). Rows stay where they are while sizes only tremble: a tab moves up when it is bigger by
-more than a fifth than one above it.
+more than a fifth than one above it. The first row is the exception: it is always the tab the first line
+names as the largest.
 
 What a tab takes of the processor is said as a part of the machine ("1.8 of 16 cores"), in the
 list and on the tab's page ("1.8 of 16 cores, 11% of this machine"). The list's first line says
