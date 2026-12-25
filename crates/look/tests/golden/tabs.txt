@@ -1,33 +1,33 @@
 
-  atlas  ● 30 GB free of 62.5
+  atlas  ● 30 GB free of 62.5   tabs 12.7 GB   largest: 7 Api rate limits 2.4 GB
 
-  Needs you  3
-  █ Login page copy                 2h   ▌ Billing webhooks               12m
+  Needs you  3 · 2.3 GB           ━━━━━
+  1 Login page copy                 2h   2 Billing webhooks               12m
   █ Stopped on an error                  ▌ Allow: run the migrati… on staging
-  █ Company · Claude sonnet-9   410 MB   ▌ Company · Claude opus-9     1.2 GB
+  █ Company · Claude sonnet-9   0.4 GB   ▌ Company · Claude opus-9     1.2 GB
 
-  ▌ Search reindex                  3m
+  3 Search reindex                  3m
   ▌ Allow: git push
-  ▌ Personal · Codex gpt-9      640 MB
+  ▌ Personal · Codex gpt-9      0.6 GB
 
-  Finished  2
-  ▌ Docs cleanup                    8m   ▌ Invoice export                 25m
+  Finished  2 · 0.7 GB            ━╸
+  4 Docs cleanup                    8m   5 Invoice export                 25m
   ▌ Rewrote the install guide            ▌ No summary
-  ▌ Company · Claude sonnet-9   380 MB   ▌ Personal · Pi gpt-9         290 MB
+  ▌ Company · Claude sonnet-9   0.4 GB   ▌ Personal · Pi gpt-9         0.3 GB
 
-  Working  2 of 3
-  ▌ Flaky test hunt                 6m   ▌ Api rate limits                41m
+  Working  2 of 3 · 4.4 GB        ━━━━━━━━━━
+  6 Flaky test hunt                 6m   7 Api rate limits                41m
   ▌ Reading 14 files                     ▌ Running the test suite
   ▌ Personal, not Company       1.1 GB   ▌ Company · Claude opus-9     2.4 GB
 
   ↓ 1 working, 5 quiet, 4 other
-  arrows move   enter details   g show in Rex   q quit
+  1-7 show in Rex   arrows pick   g show   enter details   m memory   q quit
 
 === colors ===
 
-  .....  G GG GG GGGG dd dddd
+  .....  G GG GG GGGG dd dddd   dddd .... ..   dddddddd . ... .... ...... ... ..
 
-  AAAAA AAA  d
+  AAAAA AAA  d d ddd dd           AAAAA
   A ..... .... ....                 ..   A ....... ........               ...
   A AAAAAAA AA AA AAAAA                  A ...... ... ... ........ .. .......
   A ....... . ...... ........   ... ..   A ddddddd d dddddd dddddd     ddd dd
@@ -36,25 +36,25 @@
   A ...... ... ....
   A dddddddd d ddddd ddddd      ddd dd
 
-  GGGGGGGG  d
+  GGGGGGGG  d d ddd dd            GG
   G .... .......                    dd   G ....... ......                 ddd
   G ....... ... ....... .....            G dd ddddddd
   G ddddddd d dddddd dddddddd   ddd dd   G dddddddd d dd ddddd         ddd dd
 
-  BBBBBBB  d dd d
+  BBBBBBB  d dd d d ddd dd        BBBBBBBBBB
   B ..... .... ....                 dd   B ... .... ......                ddd
   B ....... .. .....                     B ....... ... .... .....
-  B ......... ... .......       ddd dd   B ddddddd d dddddd dddddd     ddd dd
+  B ......... ... .......       ddd dd   B ddddddd d dddddd dddddd     ... ..
 
   d d dddddddd d dddddd d ddddd
-  ...... dddd   ..... ddddddd   . dddd dd ddd   . dddd
+  ... dddd dd ddd   ...... dddd   . dddd   ..... ddddddd   . dddddd   . dddd
 
 === tiles ===
 
 
 
 
-  ppPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP  ttttttttttttttttttttttttttttttttttttt
+  ttPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP  ttttttttttttttttttttttttttttttttttttt
   ppppppppppppppppppppppppppppppppppppp  ttttttttttttttttttttttttttttttttttttt
   ppppppppppppppppppppppppppppppppppppp  ttttttttttttttttttttttttttttttttttttt
 

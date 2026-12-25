@@ -1,32 +1,32 @@
 
-  atlas  ● 30 GB free
+  atlas  ● 30 GB free   tabs 12.7 GB
 
-  Needs you  3
-  █ Login page copy              2h
+  Needs you  3 · 2.3 GB
+  1 Login page copy              2h
   █ Stopped on an error
-  █ Company · Claude …       410 MB
+  █ Company · sonnet-9       0.4 GB
 
-  ▌ Billing webhooks            12m
+  2 Billing webhooks            12m
   ▌ Allow: run the migr… on staging
   ▌ Company · Claude opus-9  1.2 GB
 
-  ▌ Search reindex               3m
+  3 Search reindex               3m
   ▌ Allow: git push
-  ▌ Personal · Codex gpt-9   640 MB
+  ▌ Personal · Codex gpt-9   0.6 GB
 
 
-
-  ↓ 1 on the wrong account, 13 more
-  enter details   g show tab   q quit
+  m largest: Api rate limits 2.4 GB
+  ↓ 14 more · w 1 on the wrong account
+  1-3 show   ↑↓ enter details   q quit
 
 === colors ===
 
-  .....  G GG GG GGGG
+  .....  G GG GG GGGG   dddd .... ..
 
-  AAAAA AAA  d
+  AAAAA AAA  d d ddd dd
   A ..... .... ....              ..
   A AAAAAAA AA AA AAAAA
-  A ....... . ...... .       ... ..
+  A ....... . ........       ... ..
 
   A ....... ........            ...
   A ...... ... ... ..... .. .......
@@ -37,16 +37,16 @@
   A dddddddd d ddddd ddddd   ddd dd
 
 
-
-  d d dd ddd ddddd dddddddd dd dddd
-  ..... ddddddd   . dddd ddd   . dddd
+  . dddddddd ... .... ...... ... ..
+  d dd dddd d . d dd ddd ddddd ddddddd
+  ... dddd   .. ..... ddddddd   . dddd
 
 === tiles ===
 
 
 
 
-  ppPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP
+  ttPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP
   pppppppppppppppppppppppppppppppppp
   pppppppppppppppppppppppppppppppppp
 
