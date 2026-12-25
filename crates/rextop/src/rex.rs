@@ -39,7 +39,15 @@ fn seconds(value: &Value, key: &str) -> i64 {
 
 /// What the program in a terminal says about itself. Its parts say more, but only the whole matters here.
 fn agent(record: &Value) -> Agent {
-    Agent { app: text(record, "effective_app"), state: text(record, "state"), since: seconds(record, "updated_at"), ..Agent::default() }
+    let pid = record["owner"]["pid"].as_u64().and_then(|pid| u32::try_from(pid).ok()).unwrap_or(0);
+    Agent {
+        app: text(record, "effective_app"),
+        state: text(record, "state"),
+        since: seconds(record, "updated_at"),
+        says: text(record, "msg"),
+        pid,
+        ..Agent::default()
+    }
 }
 
 fn is_whole(id: &Value) -> bool {
@@ -51,6 +59,8 @@ fn is_whole(id: &Value) -> bool {
 struct Heard {
     /// By terminal. `None` when the agent left.
     agents: BTreeMap<String, Option<Agent>>,
+    /// What changed for the helpers of an agent, in order: terminal, helper, and its state or `None` when it left.
+    parts: Vec<(String, String, Option<String>)>,
     /// Terminals that can be resumed in another way now.
     resume: BTreeSet<String>,
     /// Rex stopped talking.
@@ -67,7 +77,9 @@ impl Heard {
         let (block, body) = (text(&event["payload"], "block_id"), &event["payload"]["payload"]);
         match event["payload"]["name"].as_str() {
             Some("program_status_changed") if is_whole(&body["id"]) => _ = self.agents.insert(block, Some(agent(&body["record"]))),
+            Some("program_status_changed") => self.parts.push((block, text(body, "id"), Some(text(&body["record"], "state")))),
             Some("program_status_removed") if list(body, "ids").any(is_whole) => _ = self.agents.insert(block, None),
+            Some("program_status_removed") => self.parts.extend(list(body, "ids").filter_map(Value::as_str).map(|id| (block.clone(), id.to_owned(), None))),
             Some("program_resume_changed") => _ = self.resume.insert(block),
             _ => {}
         }
@@ -130,6 +142,9 @@ fn resume(tab: &mut Tab, block: &str) {
 fn learn(tab: &mut Tab, block: &str, nameless: bool) {
     let status = Rex::Status(&tab.session, block).ask().unwrap_or_default();
     tab.agent = list(&status, "records").find(|record| is_whole(&record["id"])).map(agent);
+    if let Some(agent) = &mut tab.agent {
+        agent.parts = list(&status, "records").filter(|record| !is_whole(&record["id"])).map(|record| (text(record, "id"), text(record, "state"))).collect();
+    }
     resume(tab, block);
     // Only of agents: a shell can put its last command there, with a password in it.
     if nameless && tab.agent.is_some() {
@@ -145,7 +160,7 @@ fn apply(tabs: &mut BTreeMap<String, Tab>, agents: BTreeMap<String, Option<Agent
         let before = tab.agent.take();
         tab.agent = match (before, new) {
             (_, None) => None,
-            (Some(before), Some(new)) if before.app == new.app => Some(Agent { resume: before.resume, folder: before.folder, ..new }),
+            (Some(before), Some(new)) if before.app == new.app => Some(Agent { resume: before.resume, folder: before.folder, parts: before.parts, ..new }),
             (_, Some(new)) => {
                 changed.push(block);
                 Some(new)
@@ -153,6 +168,17 @@ fn apply(tabs: &mut BTreeMap<String, Tab>, agents: BTreeMap<String, Option<Agent
         };
     }
     changed
+}
+
+/// Puts what was heard about helpers into their agents. A helper of an agent that is gone is gone too.
+fn apply_parts(tabs: &mut BTreeMap<String, Tab>, parts: Vec<(String, String, Option<String>)>) {
+    for (block, id, state) in parts {
+        let Some(agent) = tabs.get_mut(&block).and_then(|tab| tab.agent.as_mut()) else { continue };
+        match state {
+            Some(state) => _ = agent.parts.insert(id, state),
+            None => _ = agent.parts.remove(&id),
+        }
+    }
 }
 
 impl Tabs {
@@ -254,11 +280,13 @@ impl Tabs {
             }
             self.failed_at = None;
         }
-        let (agents, resumes) = {
+        let (agents, parts, resumes) = {
             let mut heard = lock(&self.heard);
-            (std::mem::take(&mut heard.agents), std::mem::take(&mut heard.resume))
+            (std::mem::take(&mut heard.agents), std::mem::take(&mut heard.parts), std::mem::take(&mut heard.resume))
         };
-        for block in apply(&mut self.tabs, agents).into_iter().chain(resumes) {
+        let changed = apply(&mut self.tabs, agents);
+        apply_parts(&mut self.tabs, parts);
+        for block in changed.into_iter().chain(resumes) {
             if let Some(tab) = self.tabs.get_mut(&block) {
                 resume(tab, &block);
             }
@@ -293,6 +321,7 @@ mod tests {
         assert_eq!(heard.agents.get("b"), Some(&Some(working)), "a part doesn't speak for the whole");
         heard.line(&line("program_status_removed", r#"{"ids":["part"]}"#));
         assert!(heard.agents["b"].is_some());
+        assert_eq!(heard.parts, [("b".to_owned(), "part".to_owned(), Some("done".to_owned())), ("b".to_owned(), "part".to_owned(), None)]);
         heard.line(&line("program_status_removed", r#"{"ids":[""]}"#));
         assert_eq!(heard.agents["b"], None);
         heard.line(&line("program_resume_changed", "{}"));
@@ -321,6 +350,34 @@ mod tests {
         let resume = |tab: &str| tabs[tab].agent.as_ref().map(|agent| agent.resume.len());
         assert_eq!((resume("same"), resume("other"), resume("new"), resume("gone")), (Some(1), Some(0), Some(0), None));
         assert_eq!(tabs["same"].agent.as_ref().map(|agent| agent.state.as_str()), Some("done"));
+    }
+
+    #[test]
+    fn an_agent_says_what_it_does_and_who_speaks_for_it() {
+        let record = serde_json::json!({"effective_app": "codex", "state": "working", "msg": "Running tests", "owner": {"pid": 4242, "name": "codex"}});
+        let said = agent(&record);
+        assert_eq!((said.says.as_str(), said.pid), ("Running tests", 4242));
+        assert_eq!(agent(&serde_json::json!({"state": "idle"})).pid, 0);
+    }
+
+    #[test]
+    fn helpers_come_and_go_with_their_agent() {
+        let tab = |agent| Tab { agent, ..Tab::default() };
+        let mut tabs = BTreeMap::from([("a".to_owned(), tab(Some(Agent::default()))), ("plain".to_owned(), tab(None))]);
+        let said = |block: &str, id: &str, state: Option<&str>| (block.to_owned(), id.to_owned(), state.map(str::to_owned));
+        apply_parts(
+            &mut tabs,
+            vec![said("a", "one", Some("working")), said("a", "two", Some("blocked")), said("a", "one", None), said("plain", "x", Some("working"))],
+        );
+        let parts = |tabs: &BTreeMap<String, Tab>, tab: &str| tabs[tab].agent.as_ref().map(|agent| agent.parts.clone());
+        assert_eq!(parts(&tabs, "a"), Some(BTreeMap::from([("two".to_owned(), "blocked".to_owned())])));
+        assert_eq!(parts(&tabs, "plain"), None);
+        // The same agent keeps its helpers when it says something new. Another agent starts without them.
+        let heard = |app: &str| BTreeMap::from([("a".to_owned(), Some(Agent { app: app.into(), ..Agent::default() }))]);
+        apply(&mut tabs, heard(""));
+        assert_eq!(parts(&tabs, "a").map(|parts| parts.len()), Some(1));
+        apply(&mut tabs, heard("pi"));
+        assert_eq!(parts(&tabs, "a").map(|parts| parts.len()), Some(0));
     }
 
     #[test]

@@ -8,15 +8,17 @@ use std::time::{Duration, Instant};
 use look::{Ask, Facts, Reply, Scope, words};
 use serde_json::{Value, json};
 
+use crate::accounts::Accounts;
 use crate::brief::{brief, report};
 use crate::command::Rex;
 use crate::history::{Past, folder, open};
 use crate::judge::{Judged, Source, UNTOUCHED, judge};
+use crate::models::Models;
 use crate::processes::Processes;
-use crate::reading::{Process, Reading, Temp};
+use crate::reading::{Process, Reading, Tab, Temp};
 use crate::rex::{Listeners, Tabs};
 use crate::status::status;
-use crate::{sessions, temp};
+use crate::{sessions, tabs, temp};
 
 /// Reading thousands of files is the slowest part, and they change little.
 const TEMP_EVERY: Duration = Duration::from_secs(300);
@@ -31,6 +33,8 @@ pub struct Collector {
     past: Past,
     programs: Option<Instant>,
     tabs: Tabs,
+    accounts: Accounts,
+    models: Models,
     temp: Option<(Instant, Vec<Temp>)>,
     scan: Option<mpsc::Receiver<(Vec<Temp>, Duration)>>,
     latest: Latest,
@@ -60,7 +64,17 @@ impl Collector {
         let mut processes = Processes::new()?;
         // CPU use needs two readings.
         processes.read();
-        Ok(Self { processes, past: Past::load(now()), programs: None, tabs: Tabs::default(), temp: None, scan: None, latest: Latest::default() })
+        Ok(Self {
+            processes,
+            past: Past::load(now()),
+            programs: None,
+            tabs: Tabs::default(),
+            accounts: Accounts::default(),
+            models: Models::default(),
+            temp: None,
+            scan: None,
+            latest: Latest::default(),
+        })
     }
 
     /// Where the last reading is kept.
@@ -128,12 +142,29 @@ impl Collector {
         }
     }
 
+    /// Adds to each agent what it runs on: the account, the model and the effort. Rex doesn't know these.
+    fn describe(&mut self, tabs: &mut std::collections::BTreeMap<String, Tab>, processes: &[Process]) {
+        for agent in tabs.values_mut().filter_map(|tab| tab.agent.as_mut()) {
+            // A program number is used again, but not while Rex still says this one speaks for the agent.
+            let process = processes.iter().find(|process| process.pid == agent.pid && agent.pid != 0);
+            agent.account = self.accounts.of(&agent.app, &process.map(|process| process.homes.clone()).unwrap_or_default());
+            (agent.model, agent.effort) = self.models.of(agent, process);
+        }
+    }
+
+    /// One reading right now, without waiting for the temporary files. Enough for the tabs.
+    pub fn once(&mut self) {
+        self.programs = None;
+        self.collect();
+    }
+
     fn read(&mut self) -> Reading {
         self.programs = Some(Instant::now());
         let processes = self.processes.read();
         let (rex_started, mut tabs) = self.tabs.read();
         if let Some(tabs) = &mut tabs {
             sessions::add_missing(tabs, &processes);
+            self.describe(tabs, &processes);
         }
         let temp = self.temp(&processes);
         let (memory, swap_kb) = self.processes.memory();
@@ -150,6 +181,10 @@ pub enum Look {
     Json,
     /// For an agent that cleans up.
     Brief,
+    /// Every tab, for reading.
+    Tabs,
+    /// Every tab, for programs.
+    TabsJson,
 }
 
 impl Look {
@@ -160,13 +195,15 @@ impl Look {
             Self::Text => "text",
             Self::Json => "json",
             Self::Brief => "brief",
+            Self::Tabs => "tabs",
+            Self::TabsJson => "tabs-json",
         }
     }
 
     /// The other way around.
     #[must_use]
     pub fn from_word(word: &str) -> Option<Self> {
-        [Self::Text, Self::Json, Self::Brief].into_iter().find(|look| look.word() == word)
+        [Self::Text, Self::Json, Self::Brief, Self::Tabs, Self::TabsJson].into_iter().find(|look| look.word() == word)
     }
 }
 
@@ -209,11 +246,15 @@ impl Latest {
     #[must_use]
     pub fn text(&self, look: Look) -> Option<String> {
         let latest = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let (reading, judged) = latest.as_ref().filter(|(reading, _)| reading.temp.is_some())?;
+        // The tabs don't wait for the temporary files, which can take a while to count.
+        let about_tabs = matches!(look, Look::Tabs | Look::TabsJson);
+        let (reading, judged) = latest.as_ref().filter(|(reading, _)| about_tabs || reading.temp.is_some())?;
         Some(match look {
             Look::Text => report(reading, judged),
             Look::Json => format!("{:#}", status(reading, judged)),
             Look::Brief => brief(reading, judged, &Scope::WholeMachine),
+            Look::Tabs => tabs::text(reading),
+            Look::TabsJson => format!("{:#}", tabs::tabs(reading)),
         })
     }
 

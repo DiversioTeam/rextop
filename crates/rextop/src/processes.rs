@@ -27,8 +27,8 @@ struct Sockets {
 /// Keeps what is needed between two readings.
 pub struct Processes {
     system: System,
-    /// The tab of each program, by number and start. A program can't change where it came from.
-    tabs: BTreeMap<(u32, u64), Option<String>>,
+    /// The tab and the agent folders of each program, by number and start. A program can't change where it came from.
+    tabs: BTreeMap<(u32, u64), Inherited>,
     /// Who listens on what, and who has someone connected.
     network: Option<(Instant, Network)>,
 }
@@ -77,14 +77,30 @@ const fn group_tab(_: u32) -> Option<String> {
     None
 }
 
-/// The tabs in the environment of new programs. Environments hold secrets: they are read into a list that is dropped here,
-/// and only the tab leaves this function.
-fn inherited_tabs(new: &[Pid]) -> BTreeMap<u32, String> {
+/// The variables that tell an agent where to keep its settings and its sign-in. Whoever is signed in there pays.
+pub const HOMES: [&str; 3] = ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR"];
+
+/// What a new program was given by whoever started it: its tab, and where its agent keeps its sign-in.
+type Inherited = (Option<String>, BTreeMap<String, String>);
+
+/// One line of an environment, if it is one we keep.
+fn kept(entry: &str) -> Option<(&str, &str)> {
+    let (name, value) = entry.split_once('=')?;
+    (name == "REX_BLOCK" || HOMES.contains(&name)).then_some((name, value)).filter(|(_, value)| !value.is_empty())
+}
+
+/// The tabs and agent folders in the environment of new programs. Environments hold secrets: they are read into a list
+/// that is dropped here, and only these names leave this function.
+fn inherited(new: &[Pid]) -> BTreeMap<u32, Inherited> {
     let Ok(mut short_lived) = System::new() else { return BTreeMap::new() };
     let kind = ProcessRefreshKind::nothing().without_tasks().with_environ(UpdateKind::Always);
     short_lived.refresh_processes_specifics(ProcessesToUpdate::Some(new), true, kind);
-    let tab = |process: &sysinfo::Process| process.environ().iter().find_map(|entry| entry.to_str()?.strip_prefix("REX_BLOCK=").map(str::to_owned));
-    short_lived.processes().iter().filter_map(|(pid, process)| Some((pid.as_u32(), tab(process)?))).collect()
+    let read = |process: &sysinfo::Process| {
+        let mut found: BTreeMap<String, String> =
+            process.environ().iter().filter_map(|entry| kept(entry.to_str()?)).map(|(name, value)| (name.to_owned(), value.to_owned())).collect();
+        (found.remove("REX_BLOCK"), found)
+    };
+    short_lived.processes().iter().map(|(pid, process)| (pid.as_u32(), read(process))).collect()
 }
 
 /// What is left after apps, the system and squeezed memory, as Activity Monitor counts it. The number other tools call
@@ -173,10 +189,11 @@ impl Processes {
         let key = |process: &sysinfo::Process| (process.pid().as_u32(), process.start_time());
         let new: Vec<Pid> = mine.iter().filter(|process| !self.tabs.contains_key(&key(process))).map(|process| process.pid()).collect();
         if !new.is_empty() {
-            let inherited = inherited_tabs(&new);
+            let mut inherited = inherited(&new);
             for process in mine.iter().filter(|process| new.contains(&process.pid())) {
                 let pid = process.pid().as_u32();
-                self.tabs.insert(key(process), group_tab(pid).or_else(|| inherited.get(&pid).cloned()));
+                let (tab, homes) = inherited.remove(&pid).unwrap_or_default();
+                self.tabs.insert(key(process), (group_tab(pid).or(tab), homes));
             }
         }
         let alive: BTreeSet<_> = mine.iter().map(|process| key(process)).collect();
@@ -197,7 +214,8 @@ impl Processes {
                 folder: process.cwd().map(|path| path.display().to_string()).unwrap_or_default(),
                 kb: own_kb(pid, process.memory() / 1024),
                 cpu: process.cpu_usage(),
-                tab: self.tabs.get(&key(process)).cloned().flatten(),
+                tab: self.tabs.get(&key(process)).and_then(|(tab, _)| tab.clone()),
+                homes: self.tabs.get(&key(process)).map(|(_, homes)| homes.clone()).unwrap_or_default(),
                 // Hundredths of a second for every second: more than one percent.
                 busy_before: process.accumulated_cpu_time() / 10 > process.run_time(),
                 ports: sockets.and_then(|sockets| sockets.listening.get(&pid)).into_iter().flatten().copied().collect(),
@@ -217,6 +235,16 @@ impl Processes {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_the_tab_and_the_agent_folders_leave_an_environment() {
+        let kept = |entry| super::kept(entry);
+        assert_eq!(kept("REX_BLOCK=block:1"), Some(("REX_BLOCK", "block:1")));
+        assert_eq!(kept("CODEX_HOME=/work/accounts/codex=two"), Some(("CODEX_HOME", "/work/accounts/codex=two")));
+        for entry in ["API_TOKEN=secret", "CLAUDE_CONFIG_DIR=", "MY_CODEX_HOME=/x", "CODEX_HOME", "codex_home=/x"] {
+            assert_eq!(kept(entry), None, "{entry}");
+        }
+    }
+
     #[test]
     fn free_memory_on_a_mac_leaves_out_what_apps_still_use() {
         let text = "Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free: 10.\nPages inactive: 9000.\n\

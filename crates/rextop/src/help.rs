@@ -10,6 +10,7 @@ Usage: rextop [COMMAND] [OPTIONS]
 
   rextop      Open the screen. For people: it needs a terminal
   status      One look at a machine: memory, and every item with its evidence
+  tabs        Every tab: the agent in it, what it does, its account and model
   brief       The same as instructions for an agent that cleans up with the owner
   machines    All your machines. A live screen in a terminal, text otherwise
   sample      Open the screen with invented data
@@ -19,15 +20,15 @@ Usage: rextop [COMMAND] [OPTIONS]
   version     The version
 
 Options:
-  --json           Print JSON (status, machines)
-  --machine NAME   Look at another machine (status, brief)
+  --json           Print JSON (status, tabs, machines)
+  --machine NAME   Look at another machine (status, tabs, brief)
 
 Agents: start with `rextop status --json`. Read `rextop manual` for the fields and the limits.
 rextop only looks: it never stops, closes or deletes anything of yours.
 Exit status: 0 it worked, 1 it failed, 2 no such command or no terminal.";
 
 /// Every command, how to use it and what it does.
-const COMMANDS: [(&str, &str, &str); 8] = [
+const COMMANDS: [(&str, &str, &str); 9] = [
     (
         "status",
         "rextop status [--machine NAME] [--json]",
@@ -40,6 +41,21 @@ finished, what you would lose and how to get it back. Takes a few seconds. Chang
 Asking another machine starts rextop there for a minute. Nothing else happens on it.
 
 Example: rextop status --machine studio --json",
+    ),
+    (
+        "tabs",
+        "rextop tabs [--machine NAME] [--json]",
+        "Every tab in Rex, whoever has the next move first: agents that need you, then finished, working
+and quiet ones, then tabs without an agent. For each agent: what it says it is doing, since when,
+its model, and the account it runs on if you named your accounts. With the memory and the
+processor use of everything the tab started. Takes a few seconds. Changes nothing.
+
+  --machine NAME   Look at another machine. `rextop machines --json` lists the names
+  --json           Print JSON. `rextop manual` explains every field
+
+Asking another machine starts rextop there for a minute. Nothing else happens on it.
+
+Example: rextop tabs --json",
     ),
     (
         "brief",
@@ -142,7 +158,11 @@ mod tests {
     fn the_manual_shows_the_fields_that_are_there() {
         let shown: Vec<Value> = MANUAL.split("```json\n").skip(1).filter_map(|rest| serde_json::from_str(rest.split("```").next()?).ok()).collect();
         let memory = look::Memory { total_mb: 2, free_mb: 1, waiting: false, minutes_old: 0 };
-        let real = [status(&crate::status::sample().0, &crate::status::sample().1), machines(&[("studio".into(), true, true, Some(memory))], true)];
+        let real = [
+            status(&crate::status::sample().0, &crate::status::sample().1),
+            crate::tabs::tabs(&crate::tabs::sample()),
+            machines(&[("studio".into(), true, true, Some(memory))], true),
+        ];
         assert_eq!(shown.len(), real.len(), "an example isn't JSON");
         for (mut shown, mut real) in shown.into_iter().zip(real) {
             assert_eq!(shown["schema"], real["schema"]);

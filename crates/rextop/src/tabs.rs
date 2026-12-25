@@ -1,0 +1,347 @@
+//! Every tab and what the agent in it is doing, for a program or an agent. Without the screen.
+
+use std::collections::BTreeMap;
+
+use serde_json::{Value, json};
+
+use crate::accounts::ANOTHER;
+use crate::reading::{Agent, Reading, Tab, units};
+use crate::status::{gb, memory};
+
+/// A finished agent waits this long for the owner to read it. After that it is quiet.
+pub const READ_WITHIN: i64 = 8 * 3600;
+/// What an agent says is cut after this many characters.
+const SAYS: usize = 120;
+
+/// Who has the next move, in the order the owner wants to see them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Group {
+    /// An agent asks, or stopped on an error.
+    NeedsYou,
+    /// An agent finished a while ago at most, and nobody answered yet.
+    Finished,
+    /// An agent or one of its helpers is working.
+    Working,
+    /// An agent rests.
+    Quiet,
+    /// No agent.
+    Other,
+}
+
+impl Group {
+    /// All of them, in order.
+    pub const ALL: [Self; 5] = [Self::NeedsYou, Self::Finished, Self::Working, Self::Quiet, Self::Other];
+
+    /// How programs call it.
+    #[must_use]
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::NeedsYou => "needs_you",
+            Self::Finished => "finished",
+            Self::Working => "working",
+            Self::Quiet => "quiet",
+            Self::Other => "other",
+        }
+    }
+
+    const fn title(self) -> &'static str {
+        match self {
+            Self::NeedsYou => "Needs you",
+            Self::Finished => "Finished",
+            Self::Working => "Working",
+            Self::Quiet => "Quiet",
+            Self::Other => "Other tabs",
+        }
+    }
+
+    /// Where an agent belongs. A helper that asks makes its agent ask, and one that works makes it work.
+    #[must_use]
+    pub fn of(agent: &Agent, now: i64) -> Self {
+        let any = |states: &[&str]| states.contains(&agent.state.as_str()) || agent.parts.values().any(|state| states.contains(&state.as_str()));
+        if any(&["blocked", "error"]) {
+            Self::NeedsYou
+        } else if any(&["working"]) {
+            Self::Working
+        } else if agent.state == "done" && now - agent.since < READ_WITHIN {
+            Self::Finished
+        } else {
+            Self::Quiet
+        }
+    }
+}
+
+/// One tab in Rex, with every terminal in it.
+struct Window<'a> {
+    session: &'a str,
+    window: &'a str,
+    name: &'a str,
+    /// The agents in it, each with its terminal.
+    agents: Vec<(&'a str, &'a Agent)>,
+    kb: u64,
+    cpu: f32,
+    programs: usize,
+}
+
+impl Window<'_> {
+    fn group(&self, now: i64) -> Group {
+        self.agents.iter().map(|(_, agent)| Group::of(agent, now)).min().unwrap_or(Group::Other)
+    }
+
+    /// Since when its most urgent agent is as it is.
+    fn since(&self, now: i64) -> i64 {
+        let group = self.group(now);
+        self.agents.iter().filter(|(_, agent)| Group::of(agent, now) == group).map(|(_, agent)| agent.since).min().unwrap_or(0)
+    }
+}
+
+/// The tabs, most urgent first. Whoever waits longest for the owner comes first, and what just finished before what
+/// finished earlier.
+fn windows<'a>(reading: &'a Reading, tabs: &'a BTreeMap<String, Tab>) -> Vec<Window<'a>> {
+    let mut found = BTreeMap::<(&str, &str), Window>::new();
+    for (block, tab) in tabs {
+        let key = (tab.session.as_str(), tab.window.as_str());
+        let window = found.entry(key).or_insert_with(|| Window { session: key.0, window: key.1, name: "", agents: vec![], kb: 0, cpu: 0.0, programs: 0 });
+        if window.name.is_empty() {
+            window.name = &tab.label;
+        }
+        window.agents.extend(tab.agent.as_ref().map(|agent| (block.as_str(), agent)));
+        for process in reading.processes.iter().filter(|process| process.tab.as_ref() == Some(block)) {
+            (window.kb, window.cpu, window.programs) = (window.kb + process.kb, window.cpu + process.cpu, window.programs + 1);
+        }
+    }
+    let mut found: Vec<Window> = found.into_values().collect();
+    let now = reading.now;
+    found.sort_by_key(|window| {
+        let (group, since) = (window.group(now), window.since(now));
+        (group, if matches!(group, Group::Finished | Group::Quiet) { -since } else { since }, window.name, window.window)
+    });
+    found
+}
+
+/// What an agent says, without anything that could move the cursor or fill the screen.
+fn says(text: &str) -> String {
+    let plain: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let plain = plain.split_whitespace().collect::<Vec<_>>().join(" ");
+    if plain.chars().count() > SAYS { plain.chars().take(SAYS - 1).chain(['…']).collect() } else { plain }
+}
+
+fn agent(block: &str, agent: &Agent) -> Value {
+    let count = |state: &str| agent.parts.values().filter(|part| part.as_str() == state).count();
+    let account = agent.account.as_ref().map(|account| json!({"label": account.label, "checked": account.checked, "set_up_as": account.set_up_as}));
+    json!({
+        "block": block, "app": agent.app, "state": agent.state, "since": agent.since, "says": says(&agent.says),
+        "helpers": {"working": count("working"), "need_you": count("blocked") + count("error")},
+        "model": agent.model, "effort": agent.effort, "account": account, "folder": agent.folder,
+    })
+}
+
+/// Percent of one core, to one decimal.
+fn percent(cpu: f32) -> f64 {
+    (f64::from(cpu) * 10.0).round() / 10.0
+}
+
+/// Every tab of this machine. `docs/manual.md` explains it.
+#[must_use]
+pub fn tabs(reading: &Reading) -> Value {
+    let all = reading.tabs.as_ref().map(|tabs| windows(reading, tabs));
+    let count = |group: Group| all.as_ref().map(|all| all.iter().filter(|window| window.group(reading.now) == group).count());
+    let summary: serde_json::Map<String, Value> = Group::ALL.into_iter().map(|group| (group.word().to_owned(), json!(count(group)))).collect();
+    let one = |window: &Window| {
+        json!({
+            "name": window.name, "group": window.group(reading.now).word(), "session": window.session, "window": window.window,
+            "memory_gb": gb(units(window.kb)), "cpu_percent": percent(window.cpu), "programs": window.programs,
+            "agents": window.agents.iter().map(|(block, one)| agent(block, one)).collect::<Vec<_>>(),
+        })
+    };
+    json!({
+        "schema": "rextop.tabs", "version": 1, "taken_at": reading.now, "machine": reading.name, "system": std::env::consts::OS,
+        "memory": memory(&reading.memory), "rex_answered": reading.tabs.is_some(), "summary": summary,
+        "tabs": all.map(|all| all.iter().map(one).collect::<Vec<_>>()),
+    })
+}
+
+fn ago(seconds: i64) -> String {
+    match seconds.max(0) / 60 {
+        minutes @ 0..60 => format!("{minutes}m"),
+        minutes @ 60..2880 => format!("{}h", minutes / 60),
+        minutes => format!("{}d", minutes / 1440),
+    }
+}
+
+/// How an agent is called in a sentence.
+fn called(app: &str) -> &str {
+    match app {
+        "claude-code" | "claude" => "Claude",
+        "codex" => "Codex",
+        "antigravity" | "agy" => "Antigravity",
+        "pi" => "Pi",
+        "" => "An agent",
+        other => other,
+    }
+}
+
+fn line(window: &Window, now: i64) -> String {
+    let mb = units(window.kb);
+    let size = if mb >= 1000 { format!("{:.1} GB", gb(mb)) } else { format!("{mb} MB") };
+    let size = format!("{size}, {:.0}% CPU", window.cpu);
+    let mut lines = vec![];
+    for (_, agent) in &window.agents {
+        let (name, time) = (called(&agent.app), ago(now - agent.since));
+        let state = match Group::of(agent, now) {
+            Group::NeedsYou if agent.state == "error" => format!("{name} stopped on an error {time} ago"),
+            Group::NeedsYou => format!("{name} has needed you for {time}"),
+            Group::Working => format!("{name} has worked for {time}"),
+            Group::Finished => format!("{name} finished {time} ago"),
+            _ => format!("{name} has been quiet for {time}"),
+        };
+        let said = says(&agent.says);
+        let mut about = vec![state];
+        about.extend((!said.is_empty()).then(|| format!("says: {said}")));
+        about.extend(agent.account.as_ref().map(|account| match &account.set_up_as {
+            Some(set_up) if account.label == ANOTHER => format!("not on {set_up}: somebody else is signed in there"),
+            Some(set_up) => format!("on {}, but set up as {set_up}", account.label),
+            None if account.checked => format!("on {}", account.label),
+            None => format!("on {}, not checked", account.label),
+        }));
+        about.extend(agent.model.as_ref().map(|model| [model.as_str(), agent.effort.as_deref().unwrap_or_default()].join(" ").trim().to_owned()));
+        lines.push(about.join(". "));
+    }
+    if lines.is_empty() {
+        lines.push(match window.programs {
+            1 => "1 program".to_owned(),
+            count => format!("{count} programs"),
+        });
+    }
+    format!("  {}: {}. {size}", if window.name.is_empty() { "A tab without a name" } else { window.name }, lines.join("; "))
+}
+
+/// The same for reading.
+#[must_use]
+pub fn text(reading: &Reading) -> String {
+    let Some(tabs) = &reading.tabs else {
+        return format!("{}: Rex doesn't answer, so the tabs are not known", reading.name);
+    };
+    let all = windows(reading, tabs);
+    let mut out = vec![format!("{}: {} tabs", reading.name, all.len())];
+    for group in Group::ALL {
+        let mut of_group = all.iter().filter(|window| window.group(reading.now) == group).peekable();
+        if of_group.peek().is_some() {
+            out.extend([String::new(), group.title().to_owned()]);
+            out.extend(of_group.map(|window| line(window, reading.now)));
+        }
+    }
+    out.join("\n")
+}
+
+/// A machine with every kind of tab, invented.
+#[cfg(test)]
+pub(crate) fn sample() -> Reading {
+    use crate::reading::{Account, Process};
+    let mut reading = crate::status::sample().0;
+    let agent = |app: &str, state: &str, minutes: i64| Agent { app: app.into(), state: state.into(), since: 100_000 - minutes * 60, ..Agent::default() };
+    let tab = |window: &str, label: &str, agent: Option<Agent>| Tab { session: "session:1".into(), window: window.into(), label: label.into(), agent };
+    let asks = Agent {
+        says: "Allow git push".into(),
+        parts: [("helper".to_owned(), "working".to_owned())].into(),
+        model: Some("opus-9".into()),
+        effort: Some("high".into()),
+        account: Some(Account { label: "Company".into(), checked: true, set_up_as: Some("Personal".into()) }),
+        folder: "/work/shop".into(),
+        ..agent("claude-code", "blocked", 12)
+    };
+    reading.now = 100_000;
+    reading.tabs = Some(
+        [
+            ("block:a".to_owned(), tab("window:1", "Review checkout", Some(asks))),
+            ("block:b".to_owned(), tab("window:1", "Review checkout", Some(agent("codex", "working", 3)))),
+            ("block:c".to_owned(), tab("window:2", "Repair sync", Some(agent("pi", "working", 40)))),
+            ("block:d".to_owned(), tab("window:3", "Check invoices", Some(agent("codex", "done", 7)))),
+            ("block:e".to_owned(), tab("window:4", "Notes", Some(agent("claude-code", "done", 600)))),
+            ("block:f".to_owned(), tab("window:5", "Old notes", Some(agent("claude-code", "idle", 5)))),
+            ("block:g".to_owned(), tab("window:6", "Development server", None)),
+        ]
+        .into(),
+    );
+    let program = |tab: &str, kb: u64, cpu: f32| Process { tab: Some(tab.to_owned()), kb, cpu, ..Process::default() };
+    reading.processes =
+        vec![program("block:a", 1_048_576, 10.0), program("block:b", 524_288, 2.26), program("block:g", 2_097_152, 0.0), program("block:gone", 9, 9.0)];
+    reading
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn whoever_has_the_next_move_comes_first() {
+        let found = tabs(&sample());
+        let order: Vec<(&str, &str)> =
+            found["tabs"].as_array().expect("tabs").iter().map(|tab| (tab["name"].as_str().expect("name"), tab["group"].as_str().expect("group"))).collect();
+        assert_eq!(
+            order,
+            [
+                ("Review checkout", "needs_you"),
+                ("Check invoices", "finished"),
+                ("Repair sync", "working"),
+                ("Old notes", "quiet"),
+                ("Notes", "quiet"),
+                ("Development server", "other")
+            ]
+        );
+        assert_eq!(found["summary"], json!({"needs_you": 1, "finished": 1, "working": 1, "quiet": 2, "other": 1}));
+    }
+
+    #[test]
+    fn a_tab_is_the_sum_of_its_terminals() {
+        let found = tabs(&sample());
+        let first = &found["tabs"][0];
+        assert_eq!((first["memory_gb"].as_f64(), first["cpu_percent"].as_f64(), first["programs"].as_u64()), (Some(1.5), Some(12.3), Some(2)));
+        assert_eq!(first["agents"].as_array().map(Vec::len), Some(2));
+        assert_eq!(first["agents"][0]["helpers"], json!({"working": 1, "need_you": 0}));
+        assert_eq!(first["agents"][0]["account"], json!({"label": "Company", "checked": true, "set_up_as": "Personal"}));
+        assert_eq!(first["agents"][1]["account"], Value::Null, "an account nobody named is not known, not empty");
+        assert_eq!(first["agents"][1]["model"], Value::Null);
+    }
+
+    #[test]
+    fn a_helper_that_asks_makes_its_agent_ask() {
+        let agent = |state: &str, part: &str| Agent { state: state.into(), since: 0, parts: [("one".to_owned(), part.to_owned())].into(), ..Agent::default() };
+        assert_eq!(Group::of(&agent("idle", "blocked"), 60), Group::NeedsYou);
+        assert_eq!(Group::of(&agent("done", "working"), 60), Group::Working);
+        assert_eq!(Group::of(&agent("done", "done"), 60), Group::Finished);
+        assert_eq!(Group::of(&agent("done", "done"), READ_WITHIN), Group::Quiet);
+        assert_eq!(Group::of(&agent("idle", "done"), 60), Group::Quiet);
+        assert_eq!(Group::of(&agent("error", "working"), 60), Group::NeedsYou);
+    }
+
+    #[test]
+    fn unknown_tabs_are_not_no_tabs() {
+        let mut reading = sample();
+        reading.tabs = None;
+        let found = tabs(&reading);
+        assert_eq!((&found["tabs"], &found["rex_answered"], &found["summary"]["working"]), (&Value::Null, &json!(false), &Value::Null));
+        assert!(text(&reading).contains("not known"));
+        reading.tabs = Some(BTreeMap::new());
+        assert_eq!(tabs(&reading)["tabs"], json!([]));
+        assert!(text(&reading).ends_with("0 tabs"));
+    }
+
+    #[test]
+    fn what_an_agent_says_cannot_take_over_the_screen() {
+        assert_eq!(says("Running\ttests\u{1b}[2J\nnow"), "Running tests [2J now");
+        let long = says(&"word ".repeat(100));
+        assert_eq!((long.chars().count(), long.ends_with('…')), (SAYS, true));
+    }
+
+    #[test]
+    fn the_text_names_the_account_and_says_when_it_is_not_the_one_set_up() {
+        let text = text(&sample());
+        assert!(text.starts_with("studio: 6 tabs\n\nNeeds you\n  Review checkout: Claude has needed you for 12m. says: Allow git push. on Company, but set up as Personal. opus-9 high; Codex has worked for 3m. 1.5 GB, 12% CPU"), "{text}");
+        let mut other = sample();
+        let first = other.tabs.as_mut().and_then(|tabs| tabs.get_mut("block:a")).and_then(|tab| tab.agent.as_mut()).expect("an agent");
+        first.account = Some(crate::reading::Account { label: ANOTHER.into(), checked: true, set_up_as: Some("Company".into()) });
+        assert!(super::text(&other).contains("Allow git push. not on Company: somebody else is signed in there. opus-9"));
+        assert!(text.contains("\nFinished\n  Check invoices: Codex finished 7m ago. 0 MB, 0% CPU\n"), "{text}");
+        assert!(text.contains("\nOther tabs\n  Development server: 1 program. 2.0 GB, 0% CPU"), "{text}");
+    }
+}

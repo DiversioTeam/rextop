@@ -47,8 +47,8 @@ fn options(command: &str, words: &[String]) -> Result<Options, Failure> {
     while let Some(word) = words.next() {
         match word.as_str() {
             "--help" | "-h" => found.help = true,
-            "--json" if ["status", "machines"].contains(&command) => found.json = true,
-            "--machine" if ["status", "brief"].contains(&command) => {
+            "--json" if ["status", "machines", "tabs"].contains(&command) => found.json = true,
+            "--machine" if ["status", "brief", "tabs"].contains(&command) => {
                 let name = words.next().filter(|name| !name.is_empty() && !name.starts_with('-'));
                 found.machine = Some(name.cloned().ok_or_else(|| wrong("--machine needs a name. `rextop machines` lists them".to_owned()))?);
             }
@@ -68,7 +68,11 @@ fn here(look: Look) -> Result<String, Failure> {
     let mut collector = Collector::new()?;
     // Use of the processor needs two readings.
     std::thread::sleep(Duration::from_secs(1));
-    collector.complete();
+    if matches!(look, Look::Tabs | Look::TabsJson) {
+        collector.once()
+    } else {
+        _ = collector.complete()
+    }
     let text = collector.latest().text(look);
     collector.listeners().end();
     text.ok_or_else(|| Failure("This machine can't be read".to_owned(), 1))
@@ -80,8 +84,8 @@ fn from(name: &str, look: Look, text: &str) -> String {
     // JSON holds names of tabs and files, which stay as they are.
     let there = || text.replace("`rextop brief`", &format!("`rextop brief --machine {name}`"));
     match look {
-        Look::Json => text.to_owned(),
-        Look::Text => there(),
+        Look::Json | Look::TabsJson => text.to_owned(),
+        Look::Text | Look::Tabs => there(),
         Look::Brief => format!(
             "This is about {name}, which is another machine than the one you run on. Do and check everything there, for example with\n\
              `rex -S {name}`. Tabs, program numbers and paths below exist only there.\n\n{}",
@@ -183,6 +187,7 @@ fn run(words: &[String]) -> Result<(), Failure> {
     let text = match command {
         "status" => look_at(options.machine.as_deref(), if options.json { Look::Json } else { Look::Text })?,
         "brief" => look_at(options.machine.as_deref(), Look::Brief)?,
+        "tabs" => look_at(options.machine.as_deref(), if options.json { Look::TabsJson } else { Look::Tabs })?,
         "machines" if !options.json && look::has_screen() => return open(),
         "machines" => machines(options.json)?,
         "sample" => {
@@ -233,7 +238,7 @@ mod tests {
 
     #[test]
     fn options_are_understood_or_refused() {
-        for line in ["status --machine studio --json", "status --json --machine=studio"] {
+        for line in ["status --machine studio --json", "status --json --machine=studio", "tabs --json --machine studio"] {
             let found = parse(line).expect(line);
             assert_eq!((found.machine.as_deref(), found.json), (Some("studio"), true), "{line}");
         }

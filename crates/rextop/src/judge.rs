@@ -556,7 +556,14 @@ mod tests {
     }
 
     fn tab(label: &str, state: &str, hours_ago: i64) -> Tab {
-        let agent = Agent { app: "claude-code".into(), state: state.into(), since: NOW - hours_ago * HOUR, resume: vec!["claude".into()], folder: "/x".into() };
+        let agent = Agent {
+            app: "claude-code".into(),
+            state: state.into(),
+            since: NOW - hours_ago * HOUR,
+            resume: vec!["claude".into()],
+            folder: "/x".into(),
+            ..Agent::default()
+        };
         Tab { session: "s".into(), window: "w".into(), label: label.into(), agent: (!state.is_empty()).then_some(agent) }
     }
 
