@@ -1025,6 +1025,28 @@ fn a_closed_group_above_the_screen_is_still_counted() {
 }
 
 #[test]
+fn a_long_first_line_of_a_tab_is_wrapped_not_cut() {
+    let mut board = board();
+    let tiles = board.tiles.as_mut().expect("tiles");
+    let spike = tiles.iter_mut().find(|tile| tile.name.as_str() == "Old spike").expect("it");
+    (spike.workers[0].doing, spike.workers[0].minutes) = (crate::board::Doing::Failed, Some(125));
+    let board = Board::new(board.name.clone(), board.memory, board.tiles.clone());
+    let mut view = Grid::default();
+    view.draw(&board, 38, 20);
+    for _ in 0..40 {
+        if view.draw(&board, 38, 20).text().contains("█ Old spike") {
+            break;
+        }
+        view.press(Key::Down, &board);
+    }
+    view.press(Key::Enter, &board);
+    let page = view.draw(&board, 38, 20);
+    assert!(page.0.iter().all(|line| line.width() <= 38), "{}", page.text());
+    let words = page.text().split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(words.contains("Antigravity stopped on an error 2h ago"), "{}", page.text());
+}
+
+#[test]
 fn what_was_scrolled_away_is_still_said() {
     let board = board();
     let top = tabs_at(&board, 38, 20, &[]).1.text();

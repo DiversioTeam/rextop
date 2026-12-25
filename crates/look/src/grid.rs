@@ -693,7 +693,7 @@ impl Grid {
                 (Doing::Quiet, Some(time)) => format!("{app} has been quiet for {time}"),
                 (Doing::Quiet, None) => format!("{app} is quiet"),
             };
-            body.push(Line::default().bold(tone, doing));
+            body.extend(wrap(&doing, inner).into_iter().map(|text| Line::default().bold(tone, text)));
             if !worker.says.as_str().is_empty() {
                 body.extend(wrap(worker.says.as_str(), inner).into_iter().map(|text| Line::default().add(Tone::Plain, text)));
             }
