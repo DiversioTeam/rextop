@@ -220,7 +220,9 @@ fn line(window: &Window, now: i64) -> String {
             count => format!("{count} programs"),
         });
     }
-    format!("  {}: {}. {size}", if window.name.is_empty() { "A tab without a name" } else { window.name }, lines.join("; "))
+    // A program can name its tab anything, so the name is cleaned like what an agent says.
+    let name = says(window.name);
+    format!("  {}: {}. {size}", if name.is_empty() { "A tab without a name" } else { &name }, lines.join("; "))
 }
 
 /// The same for reading.
@@ -370,6 +372,9 @@ mod tests {
 
     #[test]
     fn what_an_agent_says_cannot_take_over_the_screen() {
+        let mut reading = sample();
+        reading.tabs.as_mut().and_then(|tabs| tabs.get_mut("block:g")).expect("a tab").label = "Server\u{1b}[2J\u{7}".to_owned();
+        assert!(text(&reading).contains("\n  Server [2J: 1 program"), "{}", text(&reading));
         assert_eq!(says("Running\ttests\u{1b}[2J\nnow"), "Running tests [2J now");
         let long = says(&"word ".repeat(100));
         assert_eq!((long.chars().count(), long.ends_with('…')), (SAYS, true));

@@ -84,8 +84,9 @@ fn from(name: &str, look: Look, text: &str) -> String {
     // JSON holds names of tabs and files, which stay as they are.
     let there = || text.replace("`rextop brief`", &format!("`rextop brief --machine {name}`"));
     match look {
-        Look::Json | Look::TabsJson => text.to_owned(),
-        Look::Text | Look::Tabs => there(),
+        // And the tabs are all names and what agents say.
+        Look::Json | Look::TabsJson | Look::Tabs => text.to_owned(),
+        Look::Text => there(),
         Look::Brief => format!(
             "This is about {name}, which is another machine than the one you run on. Do and check everything there, for example with\n\
              `rex -S {name}`. Tabs, program numbers and paths below exist only there.\n\n{}",
@@ -254,6 +255,8 @@ mod tests {
         for look in [Look::Text, Look::Brief] {
             assert!(from("studio", look, "Run `rextop brief`").contains("Run `rextop brief --machine studio`"));
         }
-        assert_eq!(from("studio", Look::Json, "a tab called `rextop brief`"), "a tab called `rextop brief`");
+        for look in [Look::Json, Look::TabsJson, Look::Tabs] {
+            assert_eq!(from("studio", look, "a tab called `rextop brief`"), "a tab called `rextop brief`");
+        }
     }
 }

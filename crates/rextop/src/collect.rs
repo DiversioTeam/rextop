@@ -42,6 +42,8 @@ pub struct Collector {
     models: Models,
     temp: Option<(Instant, Vec<Temp>)>,
     scan: Option<mpsc::Receiver<(Vec<Temp>, Duration)>>,
+    /// Only the tabs are asked for, so the temporary files are left alone and nothing goes into the history.
+    tabs_only: bool,
     latest: Latest,
 }
 
@@ -78,6 +80,7 @@ impl Collector {
             models: Models::default(),
             temp: None,
             scan: None,
+            tabs_only: false,
             latest: Latest::default(),
         })
     }
@@ -106,8 +109,11 @@ impl Collector {
             _ => self.read(),
         };
         let judged = judge(&reading, self.past.shown(reading.now));
-        // Without a place to save it, the history still works until rextop closes.
-        let _ = self.past.note(reading.now, reading.memory.free_mb, &judged.facts);
+        // Without a place to save it, the history still works until rextop closes. A reading for the tabs alone knows
+        // nothing of the temporary files, and would say they are gone.
+        if !self.tabs_only {
+            let _ = self.past.note(reading.now, reading.memory.free_mb, &judged.facts);
+        }
         let facts = judged.facts.clone();
         *self.latest.0.lock().unwrap_or_else(PoisonError::into_inner) = Some((reading, judged));
         facts
@@ -160,7 +166,7 @@ impl Collector {
 
     /// One reading right now, without waiting for the temporary files. Enough for the tabs.
     pub fn once(&mut self) {
-        self.programs = None;
+        (self.programs, self.tabs_only) = (None, true);
         self.collect();
     }
 
@@ -172,7 +178,7 @@ impl Collector {
             sessions::add_missing(tabs, &processes);
             self.describe(tabs, &processes);
         }
-        let temp = self.temp(&processes);
+        let temp = if self.tabs_only { None } else { self.temp(&processes) };
         let (memory, swap_kb) = self.processes.memory();
         Reading { now: now(), name: machine_name(), memory, swap_kb, processes, rex_started, tabs, temp }
     }
