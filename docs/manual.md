@@ -76,8 +76,12 @@ longer when there are very many temporary files. Changes nothing.
 ### `rextop tabs [--machine NAME] [--json]`
 
 Every tab in Rex, whoever has the next move first: the agent in it, what it says it is doing,
-its model and account, and the memory and processor use of everything the tab started. Takes
-a few seconds. Changes nothing.
+its model and account, and the memory and processor use of everything the tab started. Changes
+nothing.
+
+In a terminal this is a screen that follows the agents as they speak. The arrows move between the
+tabs, `enter` opens everything about one, `g` shows it in Rex and `q` quits. Without a terminal, or
+with `--json` or `--machine`, it prints once, which takes a few seconds.
 
 ### `rextop brief [--machine NAME]`
 
@@ -102,7 +106,7 @@ Prints a skill file that tells an agent when to use rextop. It writes nothing it
 as `rextop/SKILL.md` in `~/.agents/skills` (Codex, Antigravity, OpenCode, Pi) and in
 `~/.claude/skills` (Claude Code).
 
-### `rextop sample`
+### `rextop sample [--tabs]`
 
 Opens the screen with invented data.
 

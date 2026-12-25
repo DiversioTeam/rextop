@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::BufRead as _;
+use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -13,6 +14,8 @@ use crate::reading::{Agent, Tab};
 
 /// Tabs come and go without a word that we rely on.
 const LAYOUT_EVERY: Duration = Duration::from_secs(120);
+/// Asking takes a moment, so even with news about the tabs it is not done more often than this.
+const LAYOUT_SOONEST: Duration = Duration::from_secs(10);
 /// In case a message was missed.
 const EVERYTHING_EVERY: Duration = Duration::from_secs(1800);
 /// For all questions together.
@@ -76,11 +79,12 @@ struct Heard {
 }
 
 impl Heard {
-    fn line(&mut self, line: &str) {
+    /// Takes in one line from Rex. Says whether it was about an agent.
+    fn line(&mut self, line: &str) -> bool {
         let message: Value = serde_json::from_str(line).unwrap_or_default();
         let event = &message["payload"]["event"];
         if event["type"] != "block_event" {
-            return;
+            return false;
         }
         let (block, body) = (text(&event["payload"], "block_id"), &event["payload"]["payload"]);
         match event["payload"]["name"].as_str() {
@@ -93,8 +97,9 @@ impl Heard {
                 }
             }
             Some("program_resume_changed") => _ = self.resume.insert(block),
-            _ => {}
+            _ => return false,
         }
+        true
     }
 }
 
@@ -106,7 +111,10 @@ impl Heard {
             && *last == block
             && same(before, new)
         {
+            // An update that leaves out the program's number says nothing new about it.
+            let pid = if new.pid == 0 { before.pid } else { new.pid };
             before.clone_from(new);
+            before.pid = pid;
             return;
         }
         self.said.push((block, said));
@@ -148,6 +156,10 @@ pub struct Tabs {
     /// Shared, so they can be ended when rextop quits.
     pub listeners: Listeners,
     heard: Arc<Mutex<Heard>>,
+    /// Rung when an agent says something, for whoever wants to know at once.
+    pub bell: Option<Sender<()>>,
+    /// Something was heard that the list of tabs doesn't explain.
+    moved: bool,
     layout_at: Option<Instant>,
     everything_at: Option<Instant>,
     failed_at: Option<Instant>,
@@ -195,7 +207,10 @@ fn apply(tabs: &mut BTreeMap<String, Tab>, said: Vec<(String, Said)>) -> Vec<Str
             Said::Agent(None) => tab.agent = None,
             Said::Agent(Some(new)) => {
                 tab.agent = Some(match tab.agent.take() {
-                    Some(before) if same(&before, &new) => Agent { resume: before.resume, folder: before.folder, parts: before.parts, ..*new },
+                    Some(before) if same(&before, &new) => {
+                        let pid = if new.pid == 0 { before.pid } else { new.pid };
+                        Agent { pid, resume: before.resume, folder: before.folder, parts: before.parts, ..*new }
+                    }
                     _ => {
                         changed.insert(block);
                         *new
@@ -220,19 +235,24 @@ impl Tabs {
             return Some(());
         }
         let (listener, lines) = Listener::start(session)?;
-        let heard = Arc::clone(&self.heard);
+        let (heard, bell) = (Arc::clone(&self.heard), self.bell.clone());
+        // Nobody may be listening for the bell any more. What was heard is still kept.
+        let ring = move || _ = bell.as_ref().map(|bell| bell.send(()));
         thread::spawn(move || {
             for line in lines.lines().map_while(Result::ok) {
-                lock(&heard).line(&line);
+                if lock(&heard).line(&line) {
+                    ring();
+                }
             }
             lock(&heard).ended = true;
+            ring();
         });
         self.listeners.change(|all| _ = all.insert(session.to_owned(), listener))
     }
 
     fn forget(&mut self, failed_at: Option<Instant>) {
         self.listeners.change(BTreeMap::clear);
-        *self = Self { failed_at, ended_at: self.ended_at, listeners: self.listeners.clone(), ..Self::default() };
+        *self = Self { failed_at, ended_at: self.ended_at, listeners: self.listeners.clone(), bell: self.bell.take(), ..Self::default() };
     }
 
     /// Asks which tabs there are, and everything about the new ones.
@@ -303,7 +323,12 @@ impl Tabs {
             self.forget(if again { Some(Instant::now()) } else { self.failed_at });
             self.ended_at = Some(Instant::now());
         }
-        if due(self.layout_at, LAYOUT_EVERY) {
+        // An agent in a tab we don't know, or one that left: the tabs themselves have likely changed.
+        self.moved |= lock(&self.heard).said.iter().any(|(block, said)| match said {
+            Said::Agent(agent) => agent.is_none() || !self.tabs.contains_key(block),
+            Said::Part(..) => false,
+        });
+        if due(self.layout_at, if self.moved { LAYOUT_SOONEST } else { LAYOUT_EVERY }) {
             if self.failed_at.is_some_and(|at| at.elapsed() < RETRY) {
                 return (0, None);
             }
@@ -311,7 +336,7 @@ impl Tabs {
                 self.forget(Some(Instant::now()));
                 return (0, None);
             }
-            self.failed_at = None;
+            (self.failed_at, self.moved) = (None, false);
         }
         let (said, resumes) = {
             let mut heard = lock(&self.heard);
@@ -414,6 +439,14 @@ mod tests {
         let mut tabs = tab(&old);
         assert_eq!(apply(&mut tabs, vec![said("a", "claude", 0)]), Vec::<String>::new());
         assert_eq!(agent(&tabs).resume, ["old"]);
+        assert_eq!(agent(&tabs).pid, 1, "and the number it had is still the one it has");
+        // So the next agent in that block, with another number, is not taken for it.
+        assert_eq!(apply(&mut tabs, vec![said("a", "claude", 2)]), ["a"]);
+        let mut heard = Heard::default();
+        heard.say("a".to_owned(), Said::Agent(Some(Box::new(Agent { app: "claude".into(), pid: 7, ..Agent::default() }))));
+        heard.say("a".to_owned(), Said::Agent(Some(Box::new(Agent { app: "claude".into(), pid: 0, ..Agent::default() }))));
+        let [(_, Said::Agent(Some(kept)))] = heard.said.as_slice() else { panic!("one update") };
+        assert_eq!(kept.pid, 7);
     }
 
     #[test]
