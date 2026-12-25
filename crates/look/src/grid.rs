@@ -698,7 +698,13 @@ impl Grid {
             if named != Some((key, tile.id, true)) {
                 let press = if key == Key::Enter { "enter" } else { "g" };
                 self.named = Some((key, tile.id, false));
-                self.say(crate::words!(Fact, "That tab closed. Now on {}. Press {} again", self.named(tile, 40), press));
+                // On a narrow screen what to press comes before why.
+                let note = if self.size.0 >= 60 {
+                    crate::words!(Fact, "That tab closed. Now on {}. Press {} again", self.named(tile, 40), press)
+                } else {
+                    crate::words!(Fact, "Now on {}. Press {} again", self.named(tile, 21 + press.len()), press)
+                };
+                self.say(note);
                 return None;
             }
             self.fell = false;
@@ -746,7 +752,7 @@ impl Grid {
                     return self.go(tile);
                 }
                 match self.slots[at].and_then(|id| board.tile(id)) {
-                    None => self.say(crate::words!(Fact, "No tab has that number")),
+                    None => self.say(crate::words!(Fact, "No tab has that number. Use arrows")),
                     // The number meant another tab a moment ago. The first press only shows which tab has it now.
                     Some(tile) if self.freed[at].is_some_and(|since| since.elapsed() < QUIET) && named != Some((key, tile.id, true)) => {
                         (self.spot, self.fell, self.named) = (Some(Spot::Tile(tile.id)), false, Some((key, tile.id, false)));
@@ -1009,7 +1015,9 @@ impl Grid {
         out.resize_with(height - 2, Line::default);
         let more = if hidden > 0 { Line::default().add(Tone::Dim, format!("  ↓ {hidden} more")) } else { Line::default() };
         out.push(if self.noted().is_some() { self.status(width) } else { more });
-        out.push(hints(&[("esc", "back"), ("g", goes(board.reach))], width));
+        // A phone's keyboard often has no esc.
+        let back = if width < 60 { "esc/backspace" } else { "esc" };
+        out.push(hints(&[(back, "back"), ("g", goes(board.reach))], width));
         out
     }
 

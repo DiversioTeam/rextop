@@ -979,7 +979,8 @@ fn the_cursor_is_never_off_the_screen() {
     for board in boards().into_iter().filter(|board| board.tiles.as_ref().is_some_and(|tiles| !tiles.is_empty())) {
         every_grid(&board, |picture, width, height, step| {
             // A tab's own page has no cursor.
-            assert!(picture.text().contains("esc back") || cursor_shown(picture), "{width}x{height} {step}\n{}", picture.text());
+            let page = picture.text().lines().last().is_some_and(|keys| keys.contains(" back "));
+            assert!(page || cursor_shown(picture), "{width}x{height} {step}\n{}", picture.text());
         });
     }
     // On the smallest screen, the name of a group at the very bottom is opened.
@@ -1328,6 +1329,58 @@ fn a_key_for_a_tab_that_closed_goes_nowhere() {
     view.draw(&now, 80, 24);
     view.press(Key::Right, &now);
     assert_eq!(goes_to(&mut view, Key::Char('g'), &now).as_deref(), Some("Search reindex"));
+}
+
+#[test]
+fn the_small_screen_keeps_the_end_of_every_question() {
+    let before = board();
+    let now = changed(&before, "Login page copy", None);
+    // The cursor's tab closes on the smallest screen. What to press must not be what is cut off.
+    for (key, again) in [(Key::Char('g'), "Press g again"), (Key::Enter, "Press enter again")] {
+        let (mut view, _) = tabs_at(&before, 38, 20, &[]);
+        view.draw(&now, 38, 20);
+        assert_eq!(view.press(key, &now), None);
+        let told = view.draw(&now, 38, 20).text();
+        let line = told.lines().rev().nth(1).expect("the note");
+        assert!(line.contains("Now on Billing") && line.ends_with(again) && line.chars().count() <= 38, "{told}");
+    }
+    // A number nobody sees says how to reach the other tabs.
+    let (mut view, _) = tabs_at(&before, 38, 20, &[Key::Char('9')]);
+    assert!(view.draw(&before, 38, 20).text().contains("No tab has that number. Use arrows"));
+    // A phone's keyboard often has no esc, so the way back names the key it has.
+    let (_, page) = tabs_at(&before, 38, 20, &[Key::Enter]);
+    assert!(page.text().lines().last().is_some_and(|keys| keys.contains("esc/backspace back")), "{}", page.text());
+}
+
+#[test]
+fn an_answer_to_a_question_about_another_tab_is_no_answer() {
+    let before = board();
+    // The cursor's tab closes, and g is told which tab the cursor is on now.
+    let first = changed(&before, "Login page copy", None);
+    let (mut view, _) = tabs_at(&before, 80, 24, &[]);
+    view.draw(&first, 80, 24);
+    assert_eq!(view.press(Key::Char('g'), &first), None);
+    assert!(view.draw(&first, 80, 24).text().contains("Now on Billing webhooks. Press g again"));
+    // That tab closes too before the second g. The answer was for "Billing webhooks", so it goes nowhere.
+    let second = changed(&first, "Billing webhooks", None);
+    view.draw(&second, 80, 24);
+    assert_eq!(view.press(Key::Char('g'), &second), None);
+    assert!(view.draw(&second, 80, 24).text().contains("Now on Search reindex. Press g again"));
+    assert_eq!(goes_to(&mut view, Key::Char('g'), &second).as_deref(), Some("Search reindex"));
+}
+
+#[test]
+fn a_new_size_changes_no_number_that_is_still_in_sight() {
+    let before = board();
+    let (mut view, _) = tabs_at(&before, 100, 34, &[]);
+    let asks = changed(&before, "Api rate limits", Some(crate::board::Doing::Asks));
+    let wide = view.draw(&asks, 100, 34);
+    let number = number_of(&wide, "Api rate limits").expect("a number");
+    // The window shrinks, and a key that changes nothing comes just before the next drawing.
+    view.press(Key::Char('x'), &asks);
+    let small = view.draw(&asks, 80, 24);
+    assert_eq!(number_of(&small, "Api rate limits"), Some(number), "{}", small.text());
+    assert_eq!(goes_to(&mut view, Key::Char(number), &asks).as_deref(), Some("Api rate limits"));
 }
 
 #[test]
