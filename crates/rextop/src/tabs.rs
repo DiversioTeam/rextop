@@ -245,10 +245,10 @@ pub fn text(reading: &Reading) -> String {
     out.join("\n")
 }
 
-/// Names a tab on the screen. The same for as long as the tab is open.
-fn id(window: &str) -> Id {
+/// Names a tab on the screen. The same for as long as the tab is open. Sessions number their tabs on their own.
+fn id(session: &str, window: &str) -> Id {
     let mut hasher = DefaultHasher::new();
-    window.hash(&mut hasher);
+    (session, window).hash(&mut hasher);
     Id(hasher.finish())
 }
 
@@ -283,7 +283,7 @@ fn worker(agent: &Agent, now: i64) -> Worker {
 #[must_use]
 pub fn board(reading: &Reading) -> Board {
     let tile = |window: &Window| Tile {
-        id: id(window.window),
+        id: id(window.session, window.window),
         name: Title::fit(window.name),
         workers: window.agents.iter().map(|(_, agent)| worker(agent, reading.now)).collect(),
         mb: units(window.kb),
@@ -297,7 +297,7 @@ pub fn board(reading: &Reading) -> Board {
 /// The session and the tab behind a tile.
 #[must_use]
 pub fn place(reading: &Reading, tile: Id) -> Option<(String, String)> {
-    let tab = reading.tabs.as_ref()?.values().find(|tab| id(&tab.window) == tile)?;
+    let tab = reading.tabs.as_ref()?.values().find(|tab| id(&tab.session, &tab.window) == tile)?;
     Some((tab.session.clone(), tab.window.clone()))
 }
 
@@ -376,9 +376,16 @@ mod tests {
         let reading = sample();
         let board = board(&reading);
         assert_eq!(board.counts(), Some([1, 1, 1, 2, 1]));
-        let (session, window) = place(&reading, id("window:3")).expect("a tab");
+        let (session, window) = place(&reading, id("session:1", "window:3")).expect("a tab");
         assert_eq!((session.as_str(), window.as_str()), ("session:1", "window:3"));
-        assert_eq!(place(&reading, id("window:gone")), None);
+        assert_eq!(place(&reading, id("session:1", "window:gone")), None);
+        // Two sessions may number their tabs alike. They are still two tabs.
+        let mut two = sample();
+        let other = Tab { session: "session:2".into(), window: "window:3".into(), label: "Elsewhere".into(), agent: None };
+        two.tabs.as_mut().expect("tabs").insert("block:z".to_owned(), other);
+        assert_ne!(id("session:1", "window:3"), id("session:2", "window:3"));
+        assert_eq!(place(&two, id("session:1", "window:3")), Some(("session:1".to_owned(), "window:3".to_owned())));
+        assert_eq!(place(&two, id("session:2", "window:3")), Some(("session:2".to_owned(), "window:3".to_owned())));
         let mut silent = sample();
         silent.tabs = None;
         assert_eq!(super::board(&silent).counts(), None, "unknown tabs are not no tabs");
